@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -197,6 +198,13 @@ func playWithMPV(mpvPath string, streamURLs []string, opts PlaybackOptions) (*Pl
 
 	// Build mpv command using buildMPVArgs
 	args := buildMPVArgs(streamURLs, opts.SocketPath, opts.StartPos)
+	if menu := prepareMPVMenu(mpvPath); menu != "" {
+		// The right-click menu (see mpvMenuConf); without it mpv shows its own.
+		// mpv reads the file once the first video starts, and this function
+		// blocks until mpv exits, so the file is removed on the way out.
+		defer os.Remove(menu)
+		args = append([]string{mpvMenuArg(menu)}, args...)
+	}
 
 	cmd := exec.Command(mpvPath, args...)
 
