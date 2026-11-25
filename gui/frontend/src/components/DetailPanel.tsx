@@ -14,20 +14,26 @@ export function dateLabel(iso: string): string {
   });
 }
 
-/** The drawer's width: 32rem, less in a narrow window so the grid beside it
- * keeps 15rem — one full poster column and the grid's padding. A
+/** The room the drawer takes: 32rem, less in a narrow window so the grid
+ * beside it keeps 15rem — one full poster column and the grid's padding. A
  * percentage of the main area, which the drawer (placed absolutely in it)
  * and the grid's matching right padding (a block in it) both resolve
- * against, so the two always agree. */
+ * against, so the two always agree. The drawer's card sits CARD_INSET in
+ * from the main area's edges, inside this room. */
 export const DRAWER_WIDTH = "min(32rem, calc(100% - 15rem))";
 
-/** The panel every title gets: a drawer over the grid's right edge, with
- * the background art (or the poster, blurred) as a band across its top,
- * the title and facts line drawn over the bottom edge beside the poster,
- * the close button in the corner, then the body in one column — the
- * actions first, then the sections. The grid stays in view and live:
- * another poster swaps the title in, Escape or the close button puts the
- * panel away. The panel scrolls on its own. */
+/** How far the drawer's card floats in from the top, right and bottom
+ * edges (Tailwind's 2.5, matching top-2.5/right-2.5/bottom-2.5 below). */
+const CARD_INSET = "0.625rem";
+
+/** The panel every title gets: a rounded card floating over the grid's
+ * right edge, with the background art (or the poster, blurred) as a band
+ * across its top, clipped to the card's corners; the title and facts line
+ * drawn over the band's bottom edge beside the poster, the close button in
+ * the corner, then the body in one column — the actions first, then the
+ * sections. The grid stays in view and live: another poster swaps the
+ * title in, Escape or the close button puts the panel away. The panel
+ * scrolls on its own. */
 export function DetailPanel({
   label,
   animateIn = true,
@@ -89,8 +95,8 @@ export function DetailPanel({
         role="dialog"
         aria-modal="false"
         aria-label={label}
-        style={{ width: DRAWER_WIDTH }}
-        className={`pointer-events-auto absolute inset-y-0 right-0 flex flex-col border-l border-white/10 bg-ink-800 shadow-[-24px_0_60px_rgba(0,0,0,0.55)] ${
+        style={{ width: `calc(${DRAWER_WIDTH} - ${CARD_INSET})` }}
+        className={`pointer-events-auto absolute bottom-2.5 right-2.5 top-2.5 flex flex-col overflow-hidden rounded-3xl bg-ink-800 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.75)] ring-1 ring-white/10 ${
           animate ? "animate-slide-in" : ""
         }`}
       >
@@ -119,7 +125,7 @@ export function DetailPanel({
             </div>
 
             <div className="relative flex min-h-[16rem] flex-col">
-              <div className="flex justify-end px-4 pt-3">
+              <div className="flex justify-end px-4 pt-4">
                 <button
                   type="button"
                   onClick={onClose}
