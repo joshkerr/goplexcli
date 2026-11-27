@@ -114,6 +114,8 @@ icon-enabled executable is installed under
 | macOS    | WKWebView (built in) |
 | Linux    | `libgtk-3` and `libwebkit2gtk-4.0` (`sudo apt install libgtk-3-dev libwebkit2gtk-4.0-dev`) |
 
+On Linux the app renders with WebKitGTK hardware acceleration and leaves out backdrop blurs: WebKitGTK 2.54 stops painting a page with about 20 or more of them when the GPU is on. If a graphics driver still shows a blank or frozen window, start it with `GOPLEXCLI_GUI_GPU=off goplexcli-gui` to fall back to software rendering.
+
 ### Using the GUI
 
 1. **Sign in** with your Plex account and pick the servers to index — or

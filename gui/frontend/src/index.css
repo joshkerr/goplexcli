@@ -68,3 +68,14 @@ html[data-input="touch"] .touch-target::after {
 html[data-input="touch"] :is([role="menuitem"], [role="option"]) {
   min-height: 36px;
 }
+
+/* Linux (lib/platform.ts): no backdrop blur. WebKitGTK 2.54's DMA-BUF renderer
+   slows exponentially with the number of backdrop-filter layers on a page and
+   stops painting altogether at about 20 (seen on Intel Panther Lake / Mesa
+   26.2), which would freeze the window now that the GPU is on. Every blur here
+   sits on a background opaque enough to read without it. One rule, so a blur
+   added later can't bring the hang back. */
+html[data-platform="linux"] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
