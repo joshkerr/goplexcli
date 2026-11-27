@@ -60,5 +60,9 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // linux: applies only under <html data-platform="linux"> (lib/platform.ts),
+    // for what WebKitGTK paints too slowly in software.
+    ({ addVariant }) => addVariant("linux", 'html[data-platform="linux"] &'),
+  ],
 };

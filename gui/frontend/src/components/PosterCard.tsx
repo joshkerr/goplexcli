@@ -34,7 +34,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
       className="group flex flex-col text-left focus:outline-none"
     >
       <div
-        className={`relative w-full overflow-hidden rounded-xl bg-ink-600 shadow-card ring-1 ring-white/5 transition-transform duration-200 group-hover:-translate-y-1 group-hover:ring-accent/40 ${
+        className={`relative w-full overflow-hidden rounded-xl bg-ink-600 shadow-card linux:shadow-none ring-1 ring-white/5 transition-transform duration-200 group-hover:-translate-y-1 group-hover:ring-accent/40 ${
           posterHeight ? "" : "aspect-[2/3]"
         }`}
         style={posterHeight ? { height: posterHeight } : undefined}
@@ -63,7 +63,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
 
         {/* New-episode count, set only on New Episodes show cards */}
         {media.newCount > 0 && (
-          <div className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-ink-900 shadow">
+          <div className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-ink-900 shadow linux:shadow-none">
             {media.newCount} new
           </div>
         )}
@@ -73,7 +73,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
             completed item must be recognized via progressPct === 0 here, not
             just the near-100% case. */}
         {media.viewCount > 0 && (media.progressPct >= 95 || media.progressPct === 0) && (
-          <div className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-accent text-ink-900 shadow">
+          <div className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-accent text-ink-900 shadow linux:shadow-none">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
               <path d="M5 12l5 5L20 7" />
             </svg>
@@ -99,7 +99,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
               e.stopPropagation();
               onToggleFavorite();
             }}
-            className={`touch-target absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 shadow transition-opacity hover:bg-black/70 ${
+            className={`touch-target absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 shadow linux:shadow-none transition-opacity hover:bg-black/70 ${
               favorite
                 ? "text-accent opacity-100"
                 : "text-white/80 opacity-0 group-hover:opacity-100"
