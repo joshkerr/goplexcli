@@ -116,6 +116,10 @@ func redactPlexToken(line string) string {
 type PlaybackOptions struct {
 	SocketPath string // IPC socket path for progress tracking (Unix socket or Windows named pipe, empty to disable)
 	StartPos   int    // Start position in seconds (0 to start from beginning)
+	// Subtitles holds external subtitle files (paths or URLs) per stream,
+	// parallel to the stream URLs: Subtitles[i] loads only with stream i.
+	// Shorter than the stream list, or nil, means the rest have none.
+	Subtitles [][]string
 }
 
 // MPVPlayer implements the Player interface using mpv media player.
@@ -161,7 +165,7 @@ func (p *MPVPlayer) getPath() string {
 }
 
 // buildMPVArgs constructs the argument list for MPV.
-func buildMPVArgs(urls []string, socketPath string, startPos int) []string {
+func buildMPVArgs(urls []string, socketPath string, startPos int, subtitles ...[]string) []string {
 	args := []string{
 		"--force-seekable=yes",
 		"--hr-seek=yes",
@@ -180,7 +184,24 @@ func buildMPVArgs(urls []string, socketPath string, startPos int) []string {
 		args = append(args, fmt.Sprintf("--start=%d", startPos))
 	}
 
-	args = append(args, urls...)
+	for i, u := range urls {
+		var subs []string
+		if i < len(subtitles) {
+			subs = subtitles[i]
+		}
+		if len(subs) == 0 {
+			args = append(args, u)
+			continue
+		}
+		// mpv's options are global across the playlist; --{ … --} scopes
+		// these to this one file. -append adds each as a single item, so a
+		// URL's ":" isn't taken for a path-list separator.
+		args = append(args, "--{")
+		for _, sub := range subs {
+			args = append(args, "--sub-files-append="+sub)
+		}
+		args = append(args, u, "--}")
+	}
 	return args
 }
 
@@ -197,7 +218,7 @@ func playWithMPV(mpvPath string, streamURLs []string, opts PlaybackOptions) (*Pl
 	}
 
 	// Build mpv command using buildMPVArgs
-	args := buildMPVArgs(streamURLs, opts.SocketPath, opts.StartPos)
+	args := buildMPVArgs(streamURLs, opts.SocketPath, opts.StartPos, opts.Subtitles...)
 	if menu := prepareMPVMenu(mpvPath); menu != "" {
 		// The right-click menu (see mpvMenuConf); without it mpv shows its own.
 		// mpv reads the file once the first video starts, and this function

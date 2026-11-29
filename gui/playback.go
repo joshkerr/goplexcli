@@ -55,6 +55,7 @@ func (a *App) Play(keys []string, resume bool) error {
 	}
 
 	var streamURLs []string
+	var subtitles [][]string
 	for _, it := range items {
 		itemClient := client
 		if it.ServerURL != items[0].ServerURL {
@@ -65,11 +66,12 @@ func (a *App) Play(keys []string, resume bool) error {
 			}
 			itemClient = c2
 		}
-		url, e := itemClient.GetStreamURL(it.Key)
+		st, e := itemClient.GetStream(it.Key)
 		if e != nil {
 			return fmt.Errorf("failed to get stream URL for %s: %w", it.FormatMediaTitle(), e)
 		}
-		streamURLs = append(streamURLs, url)
+		streamURLs = append(streamURLs, st.URL)
+		subtitles = append(subtitles, st.SubtitleURLs)
 	}
 
 	socketPath := progress.GenerateIPCPath()
@@ -82,7 +84,7 @@ func (a *App) Play(keys []string, resume bool) error {
 		startPos = items[0].ViewOffset / 1000
 	}
 
-	opts := player.PlaybackOptions{SocketPath: socketPath, StartPos: startPos}
+	opts := player.PlaybackOptions{SocketPath: socketPath, StartPos: startPos, Subtitles: subtitles}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

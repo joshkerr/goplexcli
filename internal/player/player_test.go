@@ -228,3 +228,23 @@ func TestErrorLineFromStderrRedactsPlexToken(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestBuildMPVArgsScopesSubtitlesPerFile(t *testing.T) {
+	urls := []string{"http://s/ep1", "http://s/ep2", "http://s/ep3"}
+	subs := [][]string{{"http://s/sub/1.en.srt?X-Plex-Token=a:b"}, nil, {"x.srt", "y.ass"}}
+	args := buildMPVArgs(urls, "", 0, subs...)
+	want := []string{
+		"--{", "--sub-files-append=http://s/sub/1.en.srt?X-Plex-Token=a:b", "http://s/ep1", "--}",
+		"http://s/ep2",
+		"--{", "--sub-files-append=x.srt", "--sub-files-append=y.ass", "http://s/ep3", "--}",
+	}
+	if tail := args[len(args)-len(want):]; strings.Join(tail, " ") != strings.Join(want, " ") {
+		t.Fatalf("args tail = %q\nwant %q", tail, want)
+	}
+
+	// Without subtitles the URLs are passed bare, as before.
+	plain := buildMPVArgs(urls, "", 0)
+	if strings.Join(plain[len(plain)-3:], " ") != strings.Join(urls, " ") {
+		t.Fatalf("plain args = %q", plain)
+	}
+}

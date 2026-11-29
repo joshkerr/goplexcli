@@ -1571,8 +1571,9 @@ func handleWatchMultiple(cfg *config.Config, mediaItems []*plex.MediaItem) error
 		}
 	}
 
-	// Get stream URLs for all items
+	// Get stream URLs (and each item's external subtitles) for all items
 	var streamURLs []string
+	var subtitles [][]string
 	for i, media := range mediaItems {
 		fmt.Printf("\r\x1b[K%s [%d/%d] %s",
 			infoStyle.Render("Getting stream URLs"),
@@ -1586,12 +1587,13 @@ func handleWatchMultiple(cfg *config.Config, mediaItems []*plex.MediaItem) error
 			fmt.Println()
 			return fmt.Errorf("failed to create plex client: %w", err)
 		}
-		streamURL, err := itemClient.GetStreamURL(media.Key)
+		st, err := itemClient.GetStream(media.Key)
 		if err != nil {
 			fmt.Println()
 			return fmt.Errorf("failed to get stream URL for %s: %w", media.FormatMediaTitle(), err)
 		}
-		streamURLs = append(streamURLs, streamURL)
+		streamURLs = append(streamURLs, st.URL)
+		subtitles = append(subtitles, st.SubtitleURLs)
 	}
 	fmt.Println()
 
@@ -1628,6 +1630,7 @@ func handleWatchMultiple(cfg *config.Config, mediaItems []*plex.MediaItem) error
 	opts := player.PlaybackOptions{
 		SocketPath: socketPath,
 		StartPos:   startPos,
+		Subtitles:  subtitles,
 	}
 
 	fmt.Println(successStyle.Render(fmt.Sprintf("✓ Starting playback of %d items...", len(mediaItems))))

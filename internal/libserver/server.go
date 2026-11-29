@@ -176,6 +176,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleFile(w, r, strings.TrimPrefix(p, FilePrefix))
+	case strings.HasPrefix(p, SubtitlePrefix):
+		if !allowMethods(w, r, http.MethodGet, http.MethodHead) {
+			return
+		}
+		s.handleSubtitle(w, r, strings.TrimPrefix(p, SubtitlePrefix))
 	case strings.HasPrefix(p, ImagePrefix):
 		if !allowMethods(w, r, http.MethodGet, http.MethodHead) {
 			return
@@ -272,9 +277,24 @@ type metadataPart struct {
 	Size      int64  `json:"size"`
 	Duration  int    `json:"duration"`
 	Container string `json:"container"`
+	// Stream lists the video's sidecar subtitle files as Plex external
+	// subtitle streams; omitted when there are none.
+	Stream []metadataStream `json:"Stream,omitempty"`
 }
 
-func (s *Server) handleMetadata(w http.ResponseWriter, _ *http.Request, id string) {
+// metadataStream is a Plex Stream element, limited to external subtitles.
+type metadataStream struct {
+	ID              int    `json:"id"`
+	StreamType      int    `json:"streamType"` // 3 = subtitle
+	Key             string `json:"key"`        // where to fetch the file
+	Codec           string `json:"codec"`
+	LanguageCode    string `json:"languageCode,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Forced          bool   `json:"forced,omitempty"`
+	HearingImpaired bool   `json:"hearingImpaired,omitempty"`
+}
+
+func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request, id string) {
 	if !validID(id) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
@@ -302,6 +322,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, _ *http.Request, id strin
 				Size:      fi.Size,
 				Duration:  fi.Duration,
 				Container: strings.TrimPrefix(strings.ToLower(filepath.Ext(fi.Path)), "."),
+				Stream:    subtitleStreams(id, s.sidecars(r.Context(), fi)),
 			}},
 		}},
 	}}

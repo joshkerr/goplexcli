@@ -961,12 +961,31 @@ func (c *Client) fetchSectionPage(ctx context.Context, baseURL, sectionKey strin
 // GetStreamURL returns the direct stream URL for a media item
 // This gets the actual file URL that can be streamed by MPV
 func (c *Client) GetStreamURL(mediaKey string) (string, error) {
+	st, err := c.GetStream(mediaKey)
+	return st.URL, err
+}
+
+// Stream is a playable media item: its direct file URL and the URLs of its
+// external subtitle files.
+type Stream struct {
+	URL string
+	// SubtitleURLs are the item's external (sidecar) subtitle files, ready
+	// to hand to a player; empty when it has none or the server doesn't
+	// list them.
+	SubtitleURLs []string
+}
+
+// GetStream returns the direct stream URL for a media item along with its
+// external subtitle files, from one metadata request. External subtitles
+// are the part's subtitle streams (streamType 3) that carry a key — Plex
+// lists sidecar files that way, and so does the local library server.
+func (c *Client) GetStream(mediaKey string) (Stream, error) {
 	// First, get the metadata for this item to find the media part key
 	url := fmt.Sprintf("%s%s?X-Plex-Token=%s", c.serverURL, mediaKey, c.token)
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return Stream{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Accept", "application/json")
@@ -977,33 +996,41 @@ func (c *Client) GetStreamURL(mediaKey string) (string, error) {
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to get metadata: %w", err)
+		return Stream{}, fmt.Errorf("failed to get metadata: %w", err)
 	}
 	defer resp.Body.Close()
 
 	// Check HTTP status code
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusUnauthorized {
-			return "", fmt.Errorf("authentication failed: invalid or expired token (status %d)", resp.StatusCode)
+			return Stream{}, fmt.Errorf("authentication failed: invalid or expired token (status %d)", resp.StatusCode)
 		}
 		if resp.StatusCode == http.StatusNotFound {
-			return "", fmt.Errorf("media item not found: %s (status %d)", mediaKey, resp.StatusCode)
+			return Stream{}, fmt.Errorf("media item not found: %s (status %d)", mediaKey, resp.StatusCode)
 		}
-		return "", fmt.Errorf("unexpected status code %d from Plex server", resp.StatusCode)
+		return Stream{}, fmt.Errorf("unexpected status code %d from Plex server", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return Stream{}, fmt.Errorf("failed to read response: %w", err)
 	}
+	return c.streamFromMetadata(mediaKey, body)
+}
 
+// streamFromMetadata builds a Stream from an item's metadata response.
+func (c *Client) streamFromMetadata(mediaKey string, body []byte) (Stream, error) {
 	// Parse to get the media part
 	var metadataResp struct {
 		MediaContainer struct {
 			Metadata []struct {
 				Media []struct {
 					Part []struct {
-						Key *string `json:"key"`
+						Key    *string `json:"key"`
+						Stream []struct {
+							StreamType int    `json:"streamType"`
+							Key        string `json:"key"`
+						} `json:"Stream"`
 					} `json:"Part"`
 				} `json:"Media"`
 			} `json:"Metadata"`
@@ -1012,7 +1039,7 @@ func (c *Client) GetStreamURL(mediaKey string) (string, error) {
 
 	if err := json.Unmarshal(body, &metadataResp); err != nil {
 		apiLogger.Printf("warning: failed to parse stream metadata for %s, API format may have changed: %v", mediaKey, err)
-		return "", fmt.Errorf("failed to parse metadata: %w", err)
+		return Stream{}, fmt.Errorf("failed to parse metadata: %w", err)
 	}
 
 	// Get the part key
@@ -1020,21 +1047,34 @@ func (c *Client) GetStreamURL(mediaKey string) (string, error) {
 		len(metadataResp.MediaContainer.Metadata[0].Media) > 0 &&
 		len(metadataResp.MediaContainer.Metadata[0].Media[0].Part) > 0 {
 
-		partKey := metadataResp.MediaContainer.Metadata[0].Media[0].Part[0].Key
-		if partKey != nil && *partKey != "" {
+		part := metadataResp.MediaContainer.Metadata[0].Media[0].Part[0]
+		if part.Key != nil && *part.Key != "" {
 			// Use download=1 to get direct file (no transcoding)
 			// This is faster and works better with most players
-			streamURL := fmt.Sprintf("%s%s?download=1&X-Plex-Token=%s",
-				c.serverURL, *partKey, c.token)
-			return streamURL, nil
+			st := Stream{URL: fmt.Sprintf("%s%s?download=1&X-Plex-Token=%s",
+				c.serverURL, *part.Key, c.token)}
+			for _, s := range part.Stream {
+				if s.StreamType == 3 && s.Key != "" {
+					st.SubtitleURLs = append(st.SubtitleURLs, c.withToken(c.serverURL+s.Key))
+				}
+			}
+			return st, nil
 		}
 	}
 
 	// Fallback to simple download URL if part key not found
 	apiLogger.Printf("warning: could not find media part key for %s, using fallback URL", mediaKey)
-	streamURL := fmt.Sprintf("%s%s?download=1&X-Plex-Token=%s",
-		c.serverURL, mediaKey, c.token)
-	return streamURL, nil
+	return Stream{URL: fmt.Sprintf("%s%s?download=1&X-Plex-Token=%s",
+		c.serverURL, mediaKey, c.token)}, nil
+}
+
+// withToken appends the client's token to a URL's query.
+func (c *Client) withToken(u string) string {
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	return u + sep + "X-Plex-Token=" + c.token
 }
 
 // Plex client headers - consistent across all API calls
