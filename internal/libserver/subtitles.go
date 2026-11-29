@@ -100,7 +100,7 @@ func isLangTag(tok string) bool {
 func (s *Server) sidecars(ctx context.Context, fi FileInfo) []sidecar {
 	stem := strings.TrimSuffix(filepath.Base(fi.Path), filepath.Ext(fi.Path))
 	var out []sidecar
-	if entries, err := os.ReadDir(filepath.Dir(fi.Path)); err == nil {
+	if entries, err := readDirTimeout(filepath.Dir(fi.Path), subtitleListTimeout); err == nil {
 		dir := filepath.Dir(fi.Path)
 		for _, e := range entries {
 			if e.IsDir() {
@@ -124,6 +124,27 @@ func (s *Server) sidecars(ctx context.Context, fi FileInfo) []sidecar {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// readDirTimeout is os.ReadDir that gives up after d, so a hung FUSE mount
+// can't hold a metadata response. The abandoned read finishes (or stays
+// stuck) in its own goroutine.
+func readDirTimeout(dir string, d time.Duration) ([]os.DirEntry, error) {
+	type result struct {
+		entries []os.DirEntry
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		entries, err := os.ReadDir(dir)
+		ch <- result{entries, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.entries, r.err
+	case <-time.After(d):
+		return nil, os.ErrDeadlineExceeded
+	}
 }
 
 // remoteDir is the parent of an rclone path ("remote:a/b.mkv" → "remote:a",
