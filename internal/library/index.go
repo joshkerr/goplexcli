@@ -199,6 +199,7 @@ func (ix *indexer) base(lib config.LibraryFolder, f ScannedFile) plex.MediaItem 
 	return plex.MediaItem{
 		Key:        key,
 		FilePath:   f.Path,
+		Size:       f.Size,
 		RclonePath: rclonePath(lib, f, ix.opts.PathMappings),
 		ServerName: ix.opts.ServerName,
 		ServerURL:  ix.opts.ServerURL,
@@ -240,6 +241,7 @@ func (ix *indexer) reuse(item plex.MediaItem, pending bool) (plex.MediaItem, boo
 	out.ServerName = item.ServerName
 	out.ServerURL = item.ServerURL
 	out.RclonePath = item.RclonePath
+	out.Size = item.Size
 	return out, true
 }
 

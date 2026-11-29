@@ -115,6 +115,7 @@ export interface Media {
   aired: string; // release / original air date ("2021-07-23"); "" when unknown
   serverName: string;
   episodeCount: number;
+  size: number; // file size in bytes; a show's is its episodes' total; 0 when unknown
 }
 
 export interface Season {

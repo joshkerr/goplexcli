@@ -39,6 +39,7 @@ type MediaDTO struct {
 	Aired         string  `json:"aired"`  // release / original air date ("2021-07-23"); "" when unknown
 	ServerName    string  `json:"serverName"`
 	EpisodeCount  int     `json:"episodeCount"` // for show rows
+	Size          int64   `json:"size"`         // file size in bytes; a show's is its episodes' total; 0 when unknown
 }
 
 // MediaCardDTO is the lightweight shape sent to the poster grid. It omits the
@@ -193,6 +194,7 @@ func (a *App) toDTO(item *plex.MediaItem) MediaDTO {
 		ArtURL:        a.artURL(item),
 		Aired:         item.OriginallyAired,
 		ServerName:    item.ServerName,
+		Size:          item.Size,
 	}
 }
 
@@ -387,6 +389,7 @@ func (a *App) showDTO(c *cache.Cache, title string) (MediaDTO, error) {
 			found = true
 		}
 		dto.EpisodeCount++
+		dto.Size += item.Size
 	}
 	if !found {
 		return MediaDTO{}, fmt.Errorf("show not found")

@@ -104,6 +104,7 @@ type MediaItem struct {
 	OriginallyAired  string // Original air date for episodes
 	OriginalTitle    string // Native-language title when it differs from Title (movies)
 	AudioLanguages   string // Distinct audio-track language tags, comma-separated (movies; "" if unknown)
+	Size             int64  // File size in bytes (0 if unknown)
 }
 
 // firstNonEmpty returns the first of its arguments that isn't "".
@@ -501,6 +502,7 @@ type sectionMetadata struct {
 	Media                 []struct {
 		Part []struct {
 			File   *string        `json:"file"`
+			Size   *int64         `json:"size"`
 			Stream []streamDetail `json:"Stream"`
 		} `json:"Part"`
 	} `json:"Media"`
@@ -612,6 +614,7 @@ func (c *Client) getMediaFromSection(ctx context.Context, sectionKey, sectionTyp
 			// Get file path
 			if len(metadata.Media) > 0 && len(metadata.Media[0].Part) > 0 {
 				item.FilePath = valueOrEmpty(metadata.Media[0].Part[0].File)
+				item.Size = valueOrZeroInt64(metadata.Media[0].Part[0].Size)
 				item.RclonePath = c.convertToRclonePath(item.FilePath)
 			} else {
 				apiLogger.Printf("warning: movie %q has no media parts", metadata.Title)
@@ -663,6 +666,7 @@ func (c *Client) getMediaFromSection(ctx context.Context, sectionKey, sectionTyp
 			// Get file path
 			if len(metadata.Media) > 0 && len(metadata.Media[0].Part) > 0 {
 				item.FilePath = valueOrEmpty(metadata.Media[0].Part[0].File)
+				item.Size = valueOrZeroInt64(metadata.Media[0].Part[0].Size)
 				item.RclonePath = c.convertToRclonePath(item.FilePath)
 			} else {
 				apiLogger.Printf("warning: episode %q has no media parts", metadata.Title)

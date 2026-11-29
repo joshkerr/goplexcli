@@ -9,7 +9,7 @@ import type {
   OnExisting,
   Season,
 } from "../lib/types";
-import { formatDuration, formatRating } from "../lib/format";
+import { formatBytes, formatDuration, formatRating } from "../lib/format";
 import { ConflictModal } from "./ConflictModal";
 import {
   Action,
@@ -629,6 +629,7 @@ function ItemDrawer(props: Props) {
             ["Genres", media.genre && <TagLinks field="genre" value={media.genre} onSearch={onSearch} />],
             ["Studio", media.studio],
             [isEpisode ? "Aired" : "Released", media.aired && dateLabel(media.aired)],
+            ["Size", media.size > 0 && formatBytes(media.size)],
             ["Source", sourceLabel(media)],
           ]}
         />
@@ -1028,6 +1029,7 @@ function ShowDrawer(props: Props) {
             ["Cast", media.cast && <TagLinks field="cast" value={media.cast} onSearch={onSearch} />],
             ["Genres", media.genre && <TagLinks field="genre" value={media.genre} onSearch={onSearch} />],
             ["Network", media.studio],
+            ["Size", media.size > 0 && formatBytes(media.size)],
             ["Source", sourceLabel(media)],
           ]}
         />
