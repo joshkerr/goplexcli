@@ -31,6 +31,7 @@ import {
   TvIcon,
 } from "./icons";
 import Select from "./Select";
+import { PLAYBACK_FAILED, type ToastFn } from "./Toasts";
 
 interface Props {
   media: Media;
@@ -44,7 +45,7 @@ interface Props {
   isFavorite: boolean;
   onToggleFavorite: (key: string) => void;
   onClose: () => void;
-  onToast: (msg: string, kind?: "info" | "error") => void;
+  onToast: ToastFn;
   // Run a field-scoped search (e.g. all movies by a director). Called when a
   // director/cast/genre tag is clicked; the results fill the grid beside
   // this panel, which stays open.
@@ -424,14 +425,14 @@ function ItemDrawer(props: Props) {
 
   const play = async (resume: boolean) => {
     if (!mpvAvailable) {
-      onToast("mpv is not installed", "error");
+      onToast("mpv is not installed", "error", PLAYBACK_FAILED);
       return;
     }
     setBusy(true);
     try {
       await api.play([media.key], resume);
     } catch (e: any) {
-      onToast(String(e?.message ?? e), "error");
+      onToast(String(e?.message ?? e), "error", PLAYBACK_FAILED);
     } finally {
       setBusy(false);
     }
@@ -857,11 +858,11 @@ function ShowDrawer(props: Props) {
 
   const playKeys = async (keys: string[]) => {
     if (keys.length === 0) return;
-    if (!mpvAvailable) return onToast("mpv is not installed", "error");
+    if (!mpvAvailable) return onToast("mpv is not installed", "error", PLAYBACK_FAILED);
     try {
       await api.play(keys, false);
     } catch (e: any) {
-      onToast(String(e?.message ?? e), "error");
+      onToast(String(e?.message ?? e), "error", PLAYBACK_FAILED);
     }
   };
 

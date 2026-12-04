@@ -18,7 +18,7 @@ import { DetailDrawer } from "./components/DetailDrawer";
 import { DRAWER_WIDTH } from "./components/DetailPanel";
 import { DownloadsPanel, isActive } from "./components/DownloadsPanel";
 import { Splash } from "./components/Splash";
-import { Toasts, type Toast } from "./components/Toasts";
+import { PLAYBACK_TAG, Toasts, type Toast, type ToastOptions } from "./components/Toasts";
 import { Setup } from "./views/Setup";
 import { Settings } from "./views/Settings";
 import Select from "./components/Select";
@@ -290,18 +290,14 @@ export default function App() {
   const toastTimers = useRef<Record<string, number>>({});
 
   const toast = useCallback(
-    (
-      message: string,
-      kind: "info" | "error" = "info",
-      opts?: { tag?: string; sticky?: boolean }
-    ) => {
-      const tag = opts?.tag;
+    (message: string, kind: "info" | "error" = "info", opts?: ToastOptions) => {
+      const { tag, headline, busy } = opts ?? {};
       const id = Date.now() + Math.random();
       setToasts((t) => {
         if (tag && t.some((x) => x.tag === tag)) {
-          return t.map((x) => (x.tag === tag ? { ...x, message, kind } : x));
+          return t.map((x) => (x.tag === tag ? { ...x, message, kind, headline, busy } : x));
         }
-        return [...t, { id, message, kind, tag }];
+        return [...t, { id, message, kind, tag, headline, busy }];
       });
       if (tag && toastTimers.current[tag]) {
         window.clearTimeout(toastTimers.current[tag]);
@@ -399,9 +395,21 @@ export default function App() {
   useEffect(() => {
     const off = onEvent<PlaybackStatus>("playback:status", (s) => {
       const label = s.count > 1 ? `${s.title} (+${s.count - 1} more)` : s.title;
-      if (s.stage === "preparing") toast(`Preparing ${label}…`);
-      else if (s.stage === "playing") toast(`Playing ${label}`);
-      else if (s.stage === "warning") toast(s.detail, "error");
+      const tag = PLAYBACK_TAG;
+      if (s.stage === "preparing") {
+        // Until mpv is up or the play fails, however long that takes.
+        toast(label, "info", { tag, headline: "Getting ready to play…", busy: true, sticky: true });
+      } else if (s.stage === "playing") {
+        toast(label, "info", { tag, headline: "Now playing" });
+      } else if (s.stage === "warning") {
+        // Not tagged: it may arrive mid-preparation or just before "stopped",
+        // and must neither replace the stage box nor be cleared with it.
+        toast(s.detail, "error", { headline: "Playback problem" });
+      } else if (s.stage === "stopped") {
+        // mpv exited before playback was ever seen to start. Only this play's
+        // own box goes; a failure or another title's box stays.
+        setToasts((t) => t.filter((x) => !(x.tag === tag && x.busy && x.message === label)));
+      }
     });
     return off;
   }, [toast]);

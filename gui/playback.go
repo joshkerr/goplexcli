@@ -107,6 +107,10 @@ func (a *App) Play(keys []string, resume bool) error {
 		tracker.Start(ctx, 10*time.Second)
 		tracking = true
 		defer func() { _ = mpvClient.Close() }()
+	} else if ctx.Err() == nil {
+		// mpv is running, only untracked: without this the GUI would show it
+		// as still preparing until mpv exits.
+		a.emitPlaybackStatus("playing", items, "")
 	}
 
 	playbackErr := <-errCh
@@ -126,10 +130,8 @@ func (a *App) Play(keys []string, resume bool) error {
 	}
 	a.emitPlaybackStatus("stopped", items, "")
 
-	if playbackErr != nil {
-		return fmt.Errorf("playback failed: %w", playbackErr)
-	}
-	return nil
+	// Unprefixed: the GUI shows it under a "Playback failed" headline.
+	return playbackErr
 }
 
 // silentExitWarning returns a user-facing message when mpv exited "cleanly"
