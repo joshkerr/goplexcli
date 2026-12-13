@@ -80,9 +80,9 @@ export function DownloadsPanel({
   const hasFinished = downloads.length > active.length;
 
   return (
-    <div className="flex flex-col gap-4 pb-8">
+    <div className="mx-auto flex max-w-4xl flex-col gap-5 pb-8">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-white/40">
+        <h2 className="text-2xl font-bold tracking-tight text-white">
           Downloads
         </h2>
         <div className="flex items-center gap-2">
@@ -107,7 +107,7 @@ export function DownloadsPanel({
       </div>
 
       {downloads.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+        <div className="glass-panel flex flex-col items-center justify-center gap-2 rounded-3xl py-16 text-center">
           <div className="text-white/20">
             <DownloadIcon width={36} height={36} />
           </div>
@@ -118,7 +118,7 @@ export function DownloadsPanel({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           {downloads.map((d) => (
             <JobCard
               key={d.id}
@@ -156,7 +156,7 @@ function JobCard({
   const showBytes = d.total > 0 && d.status === "in_progress";
   const sub = d.status === "failed" && d.error ? "" : detail(d);
   return (
-    <div className="animate-fade-in rounded-2xl border border-white/5 bg-ink-700/50 p-4">
+    <div className="glass-panel animate-fade-in rounded-2xl p-5">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2.5">

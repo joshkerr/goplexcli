@@ -218,8 +218,22 @@ export type SortField = "title" | "year" | "added" | "rating" | "duration";
 
 // BrowseOptions is the filters + sort order passed to ListCategory. The
 // Movies and Favorites grids honor it; other categories keep a fixed order.
-export interface BrowseOptions {
+export interface Filters {
   genre: string;
+  watch: string;
+  server: string;
+  addedDays: number;
+  year: number;
+  minRating: number;
+  language: string;
+}
+export interface BrowseChoices {
+  servers: string[];
+  languages: string[];
+  years: number[];
+  genres: string[];
+}
+export interface BrowseOptions extends Filters {
   sortField: SortField;
   desc: boolean;
   hideForeign: boolean;

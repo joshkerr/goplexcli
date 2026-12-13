@@ -1,10 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { reflowScrollTop, type GridLayout } from "../lib/gridScroll";
+import { gridColumns, posterSource, reflowScrollTop, type GridLayout } from "../lib/gridScroll";
 import type { MediaCard } from "../lib/types";
 import { PosterCard } from "./PosterCard";
 
+import { ResumeHero } from "./ResumeHero";
+import { ChevronDownIcon } from "./icons";
+
+export type Position = GridLayout & { top: number };
 interface Props {
+  preference: number;
+  onWidth: (width: number) => void;
+  positions: Map<string, Position>;
+  category: string;
+  inset: number;
+  onError: (message: string) => void;
+  scrollRequest: number;
   items: MediaCard[];
   loading: boolean;
   emptyMessage: string;
@@ -14,12 +25,10 @@ interface Props {
 }
 
 // Layout constants (kept in sync with the Tailwind classes below).
-const MIN_COL = 160; // target minimum card width in px
 const GAP_X = 20; // column gap (gap-x-5)
 const GAP_Y = 28; // row gap (gap-y-7)
 const LABEL_H = 48; // title + subtitle area beneath each poster
 const PAD_X = 32; // px-8
-const PAD_Y = 24; // py-6
 const OVERSCAN = 2; // extra rows rendered above/below the viewport
 const PREFETCH_ROWS = 2; // warm the next rows while the browser is idle
 const prefetchedPosters = new Set<string>();
@@ -37,7 +46,15 @@ const prefetchedPosters = new Set<string>();
  * The parent should remount this (via `key`) when the dataset changes so the
  * scroll position resets.
  */
-export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, onToggleFavorite }: Props) {
+export const PosterGrid = memo(function PosterGrid({
+  items: all, loading, emptyMessage, onSelect, favorites, onToggleFavorite,
+  preference, onWidth, positions, category, inset, scrollRequest, onError,
+}: Props) {
+  const hero = category === "continue-watching" ? all[0] : null;
+  const items = useMemo(() => hero ? all.slice(1) : all, [all, hero]);
+  const PAD_Y = inset + (hero ? 320 : 0);
+  const saved = useRef(positions.get(category));
+  const previousRequest = useRef(scrollRequest);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ width: 0, height: 0 });
@@ -79,10 +96,14 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
   );
 
   const availWidth = Math.max(0, dims.width - PAD_X * 2);
-  const cols =
-    availWidth > 0
-      ? Math.max(1, Math.floor((availWidth + GAP_X) / (MIN_COL + GAP_X)))
-      : 1;
+  const { cols } = gridColumns(availWidth, preference);
+  useLayoutEffect(() => { if (availWidth) onWidth(availWidth); }, [availWidth, onWidth]);
+  useLayoutEffect(() => {
+    if (previousRequest.current === scrollRequest) return;
+    previousRequest.current = scrollRequest;
+    saved.current = undefined;
+    scrollEl?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }, [scrollRequest, scrollEl]);
   const cardW = (availWidth - (cols - 1) * GAP_X) / cols;
   // Spacer row height: use the value measured from the real grid once we have
   // it, otherwise estimate from the card width so the first frame is close.
@@ -92,11 +113,12 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
   // Reflow around the visible item before calculating the rendered window.
   // Restoring just the old pixel offset would jump to different posters when
   // the details pane changes the column count.
+  const restore = !loading && dims.width > 0 && all.length ? saved.current : undefined;
   const previousLayout = layoutRef.current;
   const layoutChanged = previousLayout !== null &&
     (previousLayout.width !== dims.width ||
       previousLayout.cols !== cols || previousLayout.rowH !== rowH);
-  const viewportTop = layoutChanged
+  const viewportTop = restore ? reflowScrollTop(restore.top, restore, { cols, rowH }, PAD_Y) : layoutChanged
     ? reflowScrollTop(scrollTop, previousLayout, { cols, rowH }, PAD_Y)
     : scrollTop;
 
@@ -107,10 +129,20 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
     if (scrollEl?.clientWidth !== dims.width ||
       (card && Math.abs(card.offsetHeight + GAP_Y - rowH) > 0.5)) return;
     layoutRef.current = { cols, rowH, width: dims.width };
-    if (!scrollEl || !layoutChanged) return;
+    if (!scrollEl || (!layoutChanged && !restore)) return;
+    saved.current = undefined;
     scrollEl.scrollTop = viewportTop;
     setScrollTop(scrollEl.scrollTop);
-  }, [scrollEl, dims.width, cols, rowH, layoutChanged, viewportTop]);
+  }, [scrollEl, dims.width, cols, rowH, layoutChanged, viewportTop, restore]);
+
+  useLayoutEffect(() => {
+    if (!scrollEl || !dims.width || loading || saved.current) return;
+    if (category !== "search" && all.length) positions.set(category, { top: scrollEl.scrollTop, cols, rowH });
+    const main = scrollEl.closest("main");
+    main?.style.setProperty("--collapse", String(Math.max(0, Math.min(1, scrollEl.scrollTop / 60))));
+  }, [scrollEl, dims.width, scrollTop, loading, category, positions, cols, rowH, all.length]);
+
+  const source = (url: string) => posterSource(url, cardW, window.devicePixelRatio);
 
   const rowCount = Math.ceil(items.length / cols);
   const firstRow = Math.max(
@@ -146,19 +178,20 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
     const id = window.setTimeout(() => {
       const urls: string[] = [];
       for (let i = from; i < to; i++) {
-        const src = items[i]?.thumbURL;
+        const src = source(items[i].thumbURL);
         if (!src || prefetchedPosters.has(src)) continue;
+        if (prefetchedPosters.size >= 800) prefetchedPosters.clear();
         prefetchedPosters.add(src);
         urls.push(src);
       }
       if (urls.length > 0) api.warmPosters(urls).catch(() => {});
     }, 120);
     return () => window.clearTimeout(id);
-  }, [ready, items, startIdx, endIdx, cols]);
+  }, [ready, all, startIdx, endIdx, cols, cardW]);
 
   // Spacer heights above/below the rendered window.
   const topPad = PAD_Y + firstRow * rowH;
-  const bottomPad = Math.max(0, (rowCount - 1 - lastRow) * rowH) + PAD_Y;
+  const bottomPad = Math.max(0, (rowCount - 1 - lastRow) * rowH) + 28;
 
   // Measure the actual rendered row height (poster + label + row gap) so the
   // spacers — and therefore the scrollbar — stay accurate. Guarded so it only
@@ -172,9 +205,10 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
   });
 
   return (
-    <div ref={setScrollEl} onScroll={onScroll} className="h-full overflow-y-auto" style={{ overflowAnchor: "none" }}>
+    <>
+    <div data-poster-grid ref={setScrollEl} onScroll={onScroll} className="h-full overflow-y-auto" style={{ overflowAnchor: "none", scrollPaddingTop: inset }}>
       {loading ? (
-        <div className="px-8 py-6">
+        <div className="px-8" style={{ paddingTop: inset }}>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-x-5 gap-y-7">
             {Array.from({ length: 24 }).map((_, i) => (
               <div key={i} className="flex flex-col">
@@ -184,7 +218,7 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
             ))}
           </div>
         </div>
-      ) : items.length === 0 ? (
+      ) : all.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center px-8 text-center">
           <div className="text-base font-medium text-white/60">
             {emptyMessage}
@@ -192,7 +226,10 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
         </div>
       ) : (
         <>
-          <div style={{ height: topPad }} />
+          {hero && <div className="hero-slot" style={{ paddingTop: inset }}>
+            <ResumeHero key={hero.key} card={hero} onSelect={onSelect} onError={onError} />
+          </div>}
+          <div style={{ height: hero ? topPad - PAD_Y + 28 : topPad }} />
           <div
             ref={gridRef}
             className="grid px-8"
@@ -206,9 +243,10 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
               <PosterCard
                 key={item.key}
                 media={item}
-                onClick={() => onSelect(item)}
+                source={source(item.thumbURL)}
+                onClick={onSelect}
                 favorite={favorites.has(item.key)}
-                onToggleFavorite={() => onToggleFavorite(item.key)}
+                onToggleFavorite={onToggleFavorite}
                 priority={
                   Math.floor((startIdx + i) / cols) >= viewportFirstRow &&
                   Math.floor((startIdx + i) / cols) <= viewportLastRow
@@ -220,5 +258,12 @@ export function PosterGrid({ items, loading, emptyMessage, onSelect, favorites, 
         </>
       )}
     </div>
+    {scrollTop > 120 && (
+      <button aria-label="Back to top" className="glass-float absolute bottom-5 right-6 z-10 grid h-10 w-10 place-items-center rounded-full"
+        onClick={() => scrollEl?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}>
+        <ChevronDownIcon className="rotate-180" />
+      </button>
+    )}
+    </>
   );
-}
+});

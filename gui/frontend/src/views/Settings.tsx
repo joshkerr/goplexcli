@@ -55,6 +55,7 @@ export function Settings({
     artworkEmbed: true,
     artworkOrientation: "horizontal",
   });
+  const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showTmdbKey, setShowTmdbKey] = useState(false);
 
@@ -79,8 +80,11 @@ export function Settings({
   const [updateMsg, setUpdateMsg] = useState("");
 
   useEffect(() => {
-    api.getConfig().then(setCfg).catch(() => {});
-    api.listRemoteServers().then(setServers).catch(() => {});
+    Promise.all([api.getConfig(), api.listRemoteServers()]).then(([config, remotes]) => {
+      setCfg(config);
+      setServers(remotes);
+      setReady(true);
+    }).catch(() => onToast("Could not load settings", "error"));
     refreshLibraries();
     api.appVersion().then(setAppVersion).catch(() => {});
     // Check for a newer GUI release in the background on open.
@@ -189,8 +193,25 @@ export function Settings({
   );
 
   return (
-    <div className="mx-auto max-w-2xl space-y-8 pb-10">
-      <section className="space-y-4 rounded-2xl border border-white/5 bg-ink-700/50 p-6">
+    <div className="preferences mx-auto max-w-3xl space-y-5 pb-10">
+      <div className="settings-bar sticky top-0 z-10 rounded-3xl px-4 py-3">
+        <div className="flex items-center justify-between">
+          <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+          <button onClick={save} disabled={!ready || saving}
+            className="rounded-full bg-accent px-4 py-2 text-sm font-semibold text-ink-900 hover:bg-accent-soft disabled:opacity-50">
+            {saving ? "Saving…" : "Save settings"}
+          </button>
+        </div>
+        <nav aria-label="Settings sections" className="mt-2 flex flex-wrap gap-1">
+          {["Library", "Folders", "Preferences", "Servers", "About"].map((label, i) => (
+            <button key={label} className="glass-control px-3 py-1.5 text-xs text-white/85"
+              onClick={() => document.getElementById("settings-" + i)?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+      <section id="settings-0" className="glass-panel scroll-mt-32 space-y-4 rounded-3xl p-6">
         <h2 className="text-base font-semibold text-white">Library</h2>
         <div className="grid grid-cols-2 gap-4 text-sm">
           <Stat label="Movies" value={status.movieCount} />
@@ -246,7 +267,7 @@ export function Settings({
         </p>
       </section>
 
-      <section className="space-y-4 rounded-2xl border border-white/5 bg-ink-700/50 p-6">
+      <section id="settings-1" className="glass-panel scroll-mt-32 space-y-4 rounded-3xl p-6">
         <h2 className="text-base font-semibold text-white">Local libraries</h2>
         <p className="text-xs text-white/30">
           Folders of movies or TV shows that GoplexCLI indexes itself — no
@@ -287,7 +308,7 @@ export function Settings({
         </div>
       </section>
 
-      <section className="space-y-4 rounded-2xl border border-white/5 bg-ink-700/50 p-6">
+      <section id="settings-2" className="glass-panel scroll-mt-32 space-y-4 rounded-3xl p-6">
         <h2 className="text-base font-semibold text-white">Preferences</h2>
         {field(
           "Download directory",
@@ -445,16 +466,9 @@ export function Settings({
           <Availability label="rclone" ok={status.rcloneAvailable} />
           <Availability label="rclonecp" ok={status.rclonecpAvailable} />
         </div>
-        <button
-          onClick={save}
-          disabled={saving}
-          className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-ink-900 transition-colors hover:bg-accent-soft disabled:opacity-50"
-        >
-          {saving ? "Saving…" : "Save settings"}
-        </button>
       </section>
 
-      <section className="space-y-4 rounded-2xl border border-white/5 bg-ink-700/50 p-6">
+      <section id="settings-3" className="glass-panel scroll-mt-32 space-y-4 rounded-3xl p-6">
         <h2 className="text-base font-semibold text-white">
           Remote download servers
         </h2>
@@ -536,17 +550,10 @@ export function Settings({
           >
             Add server
           </button>
-          <button
-            onClick={save}
-            disabled={saving}
-            className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-ink-900 transition-colors hover:bg-accent-soft disabled:opacity-50"
-          >
-            {saving ? "Saving…" : "Save settings"}
-          </button>
         </div>
       </section>
 
-      <section className="space-y-4 rounded-2xl border border-white/5 bg-ink-700/50 p-6">
+      <section id="settings-4" className="glass-panel scroll-mt-32 space-y-4 rounded-3xl p-6">
         <h2 className="text-base font-semibold text-white">About</h2>
         <p className="text-sm text-white/50">
           GoplexCLI{" "}

@@ -73,14 +73,15 @@ export function FilterMenu({ label, active, onReset, canReset, children }: Props
         aria-controls={open ? panelId : undefined}
         title={active > 0 ? `${label} — ${active} active` : label}
         style={{ ["--wails-draggable" as any]: "no-drag" }}
-        className={`touch-target relative inline-flex items-center gap-2 rounded-lg border bg-ink-700 px-3 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:border-accent/60 ${
+        aria-label={label}
+        className={`glass-control touch-target relative inline-flex items-center gap-2 border px-3 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:border-accent/60 ${
           open || active > 0
             ? "border-accent/50 text-accent-soft"
             : "border-white/10 text-white/70 hover:border-accent/50 hover:text-white"
         }`}
       >
         <SlidersIcon width={15} height={15} />
-        {label}
+        <span className="filter-label">{label}</span>
         {active > 0 && (
           <span className="min-w-[1.125rem] rounded-full bg-accent px-1 text-center text-[10px] font-bold leading-[1.125rem] text-ink-900">
             {active}
@@ -94,17 +95,21 @@ export function FilterMenu({ label, active, onReset, canReset, children }: Props
           role="dialog"
           aria-label={label}
           style={{ ["--wails-draggable" as any]: "no-drag" }}
-          className="absolute right-0 top-full z-40 mt-2 w-64 rounded-xl border border-white/10 bg-ink-600 p-3 shadow-card animate-fade-in"
+          className="filter-popover absolute right-0 top-full z-40 mt-2 w-[22rem] overflow-y-auto overscroll-contain rounded-3xl border border-white/15 p-4 shadow-2xl"
         >
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-semibold">{label}</h2>
+            <button aria-label="Close view options" className="glass-control h-7 w-7" onClick={() => close(true)}>×</button>
+          </div>
           {children}
-          <div className="mt-3 flex justify-end border-t border-white/5 pt-3">
+          <div className="mt-2 flex justify-end">
             <button
               type="button"
               onClick={onReset}
               disabled={!canReset}
               className="touch-target relative rounded-lg px-3 py-1.5 text-sm font-medium text-accent-soft transition-colors hover:bg-accent/15 disabled:text-white/30 disabled:hover:bg-transparent"
             >
-              Reset
+              Reset view
             </button>
           </div>
         </div>

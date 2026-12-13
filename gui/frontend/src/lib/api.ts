@@ -5,6 +5,7 @@
 
 import type {
   AppConfig,
+  BrowseChoices,
   BrowseOptions,
   Category,
   DownloadConflict,
@@ -34,6 +35,7 @@ type WailsApp = {
   Reindex(): Promise<void>;
   Update(): Promise<void>;
   ListCategory(category: string, opts: BrowseOptions): Promise<MediaCard[]>;
+  BrowseChoices(): Promise<Omit<BrowseChoices, "genres">>;
   MovieGenres(): Promise<string[]>;
   WarmPosters(urls: string[]): Promise<void>;
   SyncFromLAN(): Promise<void>;
@@ -149,6 +151,7 @@ export const api = {
   update: () => app().Update(),
   listCategory: (c: Category, opts: BrowseOptions) =>
     app().ListCategory(c, opts),
+  browseChoices: () => app().BrowseChoices(),
   movieGenres: () => app().MovieGenres(),
   warmPosters: (urls: string[]) => app().WarmPosters(urls),
   syncFromLAN: () => app().SyncFromLAN(),
@@ -181,7 +184,10 @@ export const api = {
   testRemoteServer: (url: string, token: string) =>
     app().TestRemoteServer(url, token),
   downloadRemote: (keys: string[], server: string, onExisting: OnExisting = "") =>
-    app().DownloadRemote(keys, server, onExisting),
+    app().DownloadRemote(keys, server, onExisting).then((result) => {
+      window.dispatchEvent(new Event("remote-download-started"));
+      return result;
+    }),
   listRemoteDownloads: async () => (await app().ListRemoteDownloads()) ?? [],
   cancelRemoteDownload: (id: string) => app().CancelRemoteDownload(id),
   clearRemoteDownloadHistory: () => app().ClearRemoteDownloadHistory(),

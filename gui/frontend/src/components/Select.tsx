@@ -77,9 +77,10 @@ export default function Select<T extends string | number>({
     if (!open || !pos || !listRef.current || !btnRef.current) return;
     const lh = listRef.current.offsetHeight;
     const r = btnRef.current.getBoundingClientRect();
-    if (r.bottom + 4 + lh > window.innerHeight && r.top - 4 - lh >= 0) {
-      setPos({ top: r.top - 4 - lh, left: r.left, width: r.width });
-    }
+    const height = Math.min(lh, window.innerHeight - 16);
+    const top = r.bottom + 4 + height <= window.innerHeight ? r.bottom + 4 : Math.max(8, r.top - 4 - height);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - listRef.current.offsetWidth - 8));
+    setPos({ top, left, width: r.width });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -108,7 +109,7 @@ export default function Select<T extends string | number>({
       hide();
       btnRef.current?.focus({ preventScroll: true });
     };
-    const onMove = () => hide();
+    const onMove = (e: Event) => { if (!(e.target instanceof Node && listRef.current?.contains(e.target))) hide(); };
     document.addEventListener("pointerdown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onMove);

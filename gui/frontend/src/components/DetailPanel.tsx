@@ -271,7 +271,7 @@ export function PrimaryAction({
       disabled={disabled}
       title={title}
       data-autofocus
-      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-[15px] font-semibold text-ink-900 transition-colors hover:bg-accent-soft disabled:opacity-50"
+      className="flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent text-[15px] font-semibold text-ink-900 transition-colors hover:bg-accent-soft disabled:opacity-50"
     >
       {icon}
       {children}
@@ -302,7 +302,7 @@ export function Action({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`flex h-9 w-full min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors disabled:opacity-50 ${
+      className={`flex h-9 w-full min-w-0 items-center justify-center gap-2 rounded-full px-3 text-sm font-medium transition-colors disabled:opacity-50 ${
         active
           ? "bg-accent/15 text-accent-soft enabled:hover:bg-accent/25"
           : "bg-white/10 text-white enabled:hover:bg-white/20"

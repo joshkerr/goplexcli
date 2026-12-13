@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isMac, onEvent } from "./lib/api";
 import type {
+  BrowseChoices,
   Category,
   DownloadProgress,
   Media,
@@ -13,7 +14,8 @@ import type {
   Status,
 } from "./lib/types";
 import { Sidebar, type NavKey } from "./components/Sidebar";
-import { PosterGrid } from "./components/PosterGrid";
+import { BrowseFilters, emptyFilters, filterPills, Pills, PosterSize, useBrowseControls } from "./components/BrowseControls";
+import { PosterGrid, type Position } from "./components/PosterGrid";
 import { DetailDrawer } from "./components/DetailDrawer";
 import { DRAWER_WIDTH } from "./components/DetailPanel";
 import { DownloadsPanel, isActive } from "./components/DownloadsPanel";
@@ -71,8 +73,7 @@ interface SortPref {
 }
 
 const SORT_STORAGE_KEY = "goplex:sortPrefs";
-// Unlike the session-scoped genre filter, hiding foreign-language films is a
-// standing preference, so it persists across launches.
+// Keep the existing shared language preference for both movie grids.
 const HIDE_FOREIGN_KEY = "goplex:hideForeign";
 
 function loadHideForeign(): boolean {
@@ -220,13 +221,14 @@ export default function App() {
   }, []);
   const closeDrawer = useCallback(() => showInDrawer(null), [showInDrawer]);
 
-  // Grid controls: the genre filter (movie grids only, session-scoped), the
-  // hide-foreign toggle (movie grids only, persisted), and the per-category
-  // sort preferences (persisted across launches).
-  const [genre, setGenre] = useState("");
+  const positions = useRef(new Map<string, Position>());
+  const [scrollRequest, scrollTop] = useState(0);
+  const [loadedCategory, setLoadedCategory] = useState<Category>();
+  const view = useBrowseControls(browseCategory, isCategory(active));
+  const { filters } = view;
   const [hideForeign, setHideForeign] = useState(loadHideForeign);
   const [sortPrefs, setSortPrefs] = useState<Partial<Record<Category, SortPref>>>(loadSortPrefs);
-  const [movieGenres, setMovieGenres] = useState<string[]>([]);
+  const [choices, setChoices] = useState<BrowseChoices>({ servers: [], languages: [], years: [], genres: [] });
 
   const updateHideForeign = useCallback((on: boolean) => {
     setHideForeign(on);
@@ -280,7 +282,8 @@ export default function App() {
   useEffect(() => {
     refreshRemoteServers();
   }, [refreshRemoteServers]);
-  const enabledRemotes = remoteServers.filter((r) => r.enabled);
+  const viewingDownloads = active === "downloads";
+  const enabledRemotes = useMemo(() => remoteServers.filter((r) => r.enabled), [remoteServers]);
 
   // Favorited card keys (movie keys and synthetic "show:<title>" keys), loaded
   // once and kept in sync locally on toggle so stars update instantly.
@@ -336,9 +339,10 @@ export default function App() {
   useEffect(() => {
     const off = onEvent<DownloadProgress>("download:progress", (d) => {
       setDownloads((prev) => ({ ...prev, [d.id]: d }));
+      if (d.status === "completed") toast(`Downloaded ${d.name}`, "info", { tag: "download-complete" });
     });
     return off;
-  }, []);
+  }, [toast]);
 
   // Remote clients' jobs arrive by polling (they run on other machines, so
   // there are no Wails events for them): replace the remote slice of the list
@@ -356,30 +360,47 @@ export default function App() {
       return;
     }
     let stop = false;
+    let timer: number | undefined;
+    let pending = false;
+    let rerun = false;
     const poll = async () => {
       if (stop || document.hidden) return;
+      if (pending) {
+        rerun = true;
+        return;
+      }
+      clearTimeout(timer);
+      pending = true;
+      let delay = 15000;
       try {
         const remote = await api.listRemoteDownloads();
         if (stop) return;
+        if (remote.some(isActive) || viewingDownloads) delay = 1500;
         setDownloads((prev) => {
-          const next: Record<string, DownloadProgress> = {};
-          for (const [id, d] of Object.entries(prev)) {
-            if (!d.origin) next[id] = d;
-          }
+          const old = Object.values(prev).filter((d) => d.origin);
+          if (JSON.stringify(old) === JSON.stringify(remote)) return prev;
+          const next = Object.fromEntries(Object.entries(prev).filter(([, d]) => !d.origin));
           for (const d of remote) next[d.id] = d;
           return next;
         });
       } catch {
-        // Servers unreachable — try again next tick.
+        // Keep the previous snapshot and back off while unreachable.
+      } finally {
+        pending = false;
+        if (!stop) timer = window.setTimeout(poll, rerun ? 0 : delay);
+        rerun = false;
       }
     };
     poll();
-    const timer = window.setInterval(poll, 1500);
+    document.addEventListener("visibilitychange", poll);
+    window.addEventListener("remote-download-started", poll);
     return () => {
       stop = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
+      window.removeEventListener("remote-download-started", poll);
     };
-  }, [enabledRemotes.length]);
+  }, [enabledRemotes, viewingDownloads]);
 
   // Backend-initiated toasts: background flows (e.g. auto-send to rclonecp)
   // have no bound-call return path, so their outcomes arrive as events.
@@ -524,17 +545,17 @@ export default function App() {
       if (!opts?.quiet) setLoadingGrid(true);
       try {
         const { sortField, desc } = sortPrefFor(cat);
-        const data = await api.listCategory(cat, { genre, sortField, desc, hideForeign });
+        const data = await api.listCategory(cat, { ...filters, sortField, desc, hideForeign });
         if (load === gridLoad.current) setItems(data);
       } catch (e: any) {
         if (load !== gridLoad.current) return;
         toast(String(e?.message ?? e), "error");
         setItems([]);
       } finally {
-        if (load === gridLoad.current) setLoadingGrid(false);
+        if (load === gridLoad.current) { setLoadedCategory(cat); setLoadingGrid(false); }
       }
     },
-    [toast, genre, hideForeign, sortPrefFor]
+    [toast, filters, hideForeign, sortPrefFor]
   );
 
   // Gated on status having loaded, not on the status object: every refresh
@@ -544,9 +565,8 @@ export default function App() {
   const statusLoaded = status !== null;
   useEffect(() => {
     if (!statusLoaded || needsSetup) return;
-    if (searchResults !== null) return;
     loadCategory(browseCategory);
-  }, [browseCategory, statusLoaded, needsSetup, loadCategory, searchResults]);
+  }, [browseCategory, statusLoaded, needsSetup, loadCategory]);
 
   // Populate the movie genre filter once the library is ready. Gated on
   // status (not just needsSetup, which is null while status is loading):
@@ -554,7 +574,11 @@ export default function App() {
   // would crash the tree during the splash.
   useEffect(() => {
     if (!status || needsSetup) return;
-    api.movieGenres().then(setMovieGenres).catch(() => {});
+    let stale = false;
+    Promise.all([api.movieGenres(), api.browseChoices()]).then(([genres, options]) => {
+      if (!stale) setChoices({ ...options, genres });
+    }).catch(() => {});
+    return () => { stale = true; };
   }, [status, needsSetup]);
 
   // Load the persisted favorites once the library is ready.
@@ -618,6 +642,7 @@ export default function App() {
       setPeople([]);
       return;
     }
+    let stale = false;
     const isFieldQuery = /^(director|cast|genre):/i.test(query.trim());
     searchTimer.current = window.setTimeout(async () => {
       try {
@@ -625,13 +650,16 @@ export default function App() {
           api.search(query),
           isFieldQuery ? Promise.resolve([]) : api.searchPeople(query),
         ]);
+        if (stale) return;
         setSearchResults(res);
         setPeople(ppl);
       } catch (e: any) {
+        if (stale) return;
         toast(String(e?.message ?? e), "error");
       }
     }, 220);
     return () => {
+      stale = true;
       if (searchTimer.current) window.clearTimeout(searchTimer.current);
     };
   }, [query, toast]);
@@ -880,6 +908,19 @@ export default function App() {
     [status, finishSyncCard]
   );
 
+  // Newest downloads first. seq only orders jobs from one machine, so the
+  // wall-clock queue time is compared first to interleave local and remote
+  // jobs correctly (entries predating queuedAt sort last — they're oldest).
+  const downloadList = useMemo(() => Object.values(downloads).sort(
+    (a, b) => (b.queuedAt ?? 0) - (a.queuedAt ?? 0) || b.seq - a.seq
+  ), [downloads]);
+  const activeDownloadList = downloadList.filter(isActive);
+  const activeDownloads = activeDownloadList.filter(
+    (d) => d.status !== "paused"
+  ).length;
+
+  const playbackError = useCallback((message: string) => toast(message, "error"), [toast]);
+
   if (!status) {
     return (
       <Splash>
@@ -912,34 +953,35 @@ export default function App() {
     );
   }
 
-  // Newest downloads first. seq only orders jobs from one machine, so the
-  // wall-clock queue time is compared first to interleave local and remote
-  // jobs correctly (entries predating queuedAt sort last — they're oldest).
-  const downloadList = Object.values(downloads).sort(
-    (a, b) => (b.queuedAt ?? 0) - (a.queuedAt ?? 0) || b.seq - a.seq
-  );
-  const activeDownloadList = downloadList.filter(isActive);
-  const activeDownloads = activeDownloadList.filter(
-    (d) => d.status !== "paused"
-  ).length;
-
   const showSearch = searchResults !== null;
   const gridItems = showSearch ? searchResults! : items;
 
   // Sort controls target the current sortable grid (hidden during search).
-  const sortCategory =
-    !showSearch && isCategory(active) && SORTABLE_CATEGORIES.includes(active) ? active : null;
+  const sortCategory = !showSearch && SORTABLE_CATEGORIES.includes(browseCategory) ? browseCategory : null;
   const sortPref = sortCategory ? sortPrefFor(sortCategory) : null;
   const sortIsTv = sortCategory !== null && TV_CATEGORIES.includes(sortCategory);
-  // Filters hiding titles from the current grid; the genre and hide-foreign
-  // filters only apply to movie grids.
-  const activeFilters = sortCategory && !sortIsTv ? (genre ? 1 : 0) + (hideForeign ? 1 : 0) : 0;
+  const resetGrid = () => {
+    positions.current.delete(browseCategory);
+    scrollTop((n) => n + 1);
+  };
+  const changeFilters: typeof view.update = (patch) => { resetGrid(); view.update(patch); };
+  const pills = sortCategory ? filterPills(filters, changeFilters) : [];
+  if (sortCategory && !sortIsTv && hideForeign) {
+    pills.push({ label: "Hide foreign", remove: () => { resetGrid(); updateHideForeign(false); } });
+  }
+  const clearFilters = () => {
+    changeFilters(emptyFilters);
+    if (!sortIsTv) updateHideForeign(false);
+  };
+  const activeFilters = pills.length;
+  const gridCategory = showSearch ? "search" : browseCategory;
+  const inset = activeFilters ? 112 : 76;
   // Grids get a header (title, count, filter menu); the Downloads and
   // Settings panels have their own headings.
   const showHeader = showSearch || isCategory(active);
 
   return (
-    <div className="flex h-full overflow-hidden bg-ink-900 text-white">
+    <div className="plex-shell flex h-full overflow-hidden text-white">
       <Sidebar
         active={active}
         downloadCount={activeDownloads}
@@ -948,6 +990,10 @@ export default function App() {
           // Another category keeps the drawer on its title beside the new
           // grid (it's still a title, and any poster swaps in); Downloads
           // and Settings put it away (see overlayShown).
+          if (key === active && !showSearch && isCategory(key)) {
+            closeDrawer();
+            resetGrid();
+          }
           setActive(key);
           if (!isCategory(key)) closeDrawer();
           setQuery("");
@@ -984,101 +1030,76 @@ export default function App() {
             for the grids that have one. It keeps clear of the detail drawer
             like the grid below it. */}
         {showHeader && (
-          <header
-            className="flex h-12 shrink-0 items-end gap-3 bg-ink-750 px-8"
-            style={{
-              ["--wails-draggable" as any]: "drag",
-              ...(drawerMedia ? { paddingRight: `calc(${DRAWER_WIDTH} + 2rem)` } : {}),
-            }}
-          >
-            <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight text-white">
-                {showSearch || !isCategory(active) ? "Search Results" : TITLES[active]}
-              </h1>
-              {(showSearch || !loadingGrid) && (
-                <span className="shrink-0 text-xs tabular-nums text-white/40">
-                  {gridItems.length.toLocaleString()} {gridItems.length === 1 ? "title" : "titles"}
-                </span>
-              )}
-            </div>
-            {sortCategory && sortPref && (
-              <FilterMenu
-                label={sortIsTv ? "Sort" : "Filters"}
-                active={activeFilters}
-                canReset={activeFilters > 0 || !sameSort(sortPref, defaultSortFor(sortCategory))}
+          <header className="library-bar absolute left-0 top-0 z-20 px-8"
+            style={{ right: drawerMedia ? DRAWER_WIDTH : 0 }}>
+            <div className="bar-row flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-baseline gap-3">
+                <h1 className="truncate text-2xl font-bold tracking-tight">
+                  {showSearch || !isCategory(active) ? "Search Results" : TITLES[active]}
+                </h1>
+                {(showSearch || !loadingGrid) && (
+                  <span className="truncate text-xs tabular-nums text-white/55">
+                    {gridItems.length.toLocaleString()} {gridItems.length === 1 ? "title" : "titles"}
+                  </span>
+                )}
+              </div>
+              <FilterMenu label="Filters & view" active={activeFilters}
+                canReset={!!activeFilters || !!view.preference || !!(sortCategory && sortPref && !sameSort(sortPref, defaultSortFor(sortCategory)))}
                 onReset={() => {
-                  setGenre("");
-                  updateHideForeign(false);
-                  updateSortPref(sortCategory, defaultSortFor(sortCategory));
-                }}
-              >
-                <div className="space-y-3">
-                  {!sortIsTv && (
-                    <div className="space-y-2">
-                      <div className={MENU_LABEL}>Filter</div>
-                      <Select
-                        value={genre}
-                        onChange={setGenre}
-                        options={[
-                          { value: "", label: "All Genres" },
-                          ...movieGenres.map((g) => ({ value: g, label: g })),
-                        ]}
-                        className={`w-full ${CONTROL}`}
-                        title="Filter by genre"
-                        aria-label="Genre"
-                      />
-                      <label
-                        className="flex cursor-pointer select-none items-center gap-2 px-1 py-1 text-sm text-white/70 hover:text-white"
-                        title="Hide foreign-language films"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={hideForeign}
-                          onChange={(e) => updateHideForeign(e.target.checked)}
-                          className="h-4 w-4 accent-accent"
-                        />
-                        Hide foreign
+                  view.choose(0);
+                  if (sortCategory) {
+                    clearFilters();
+                    updateSortPref(sortCategory, defaultSortFor(sortCategory));
+                  }
+                }}>
+                {sortCategory && sortPref && (
+                  <div className="space-y-3">
+                    <BrowseFilters filters={filters} change={changeFilters} choices={choices} tv={sortIsTv} />
+                    {!sortIsTv && (
+                      <label className="flex cursor-pointer items-center gap-2 text-sm text-white/75">
+                        <input type="checkbox" checked={hideForeign}
+                          onChange={(e) => { resetGrid(); updateHideForeign(e.target.checked); }}
+                          className="h-4 w-4 accent-accent" />
+                        Hide foreign-language films
                       </label>
-                    </div>
-                  )}
-                  <div className="space-y-2">
-                    <div className={MENU_LABEL}>Sort</div>
-                    <div className="flex gap-2">
-                      <Select<SortField>
-                        value={sortPref.sortField}
-                        onChange={(sortField) =>
-                          updateSortPref(sortCategory, { ...sortPref, sortField })
-                        }
-                        options={[
-                          { value: "title", label: "Title" },
-                          { value: "year", label: "Year" },
-                          { value: "added", label: "Date Added" },
-                          ...(sortIsTv
-                            ? []
-                            : [
-                                { value: "rating" as const, label: "Rating" },
-                                { value: "duration" as const, label: "Duration" },
-                              ]),
-                        ]}
-                        className={`min-w-0 flex-1 ${CONTROL}`}
-                        title="Sort by"
-                        aria-label="Sort by"
-                      />
-                      <button
-                        onClick={() =>
-                          updateSortPref(sortCategory, { ...sortPref, desc: !sortPref.desc })
-                        }
-                        className={`touch-target relative px-3 hover:border-accent/60 ${CONTROL}`}
-                        title={sortPref.desc ? "Descending" : "Ascending"}
-                        aria-label={sortPref.desc ? "Descending" : "Ascending"}
-                      >
-                        {sortPref.desc ? "↓" : "↑"}
-                      </button>
+                    )}
+                    <div className="space-y-2">
+                      <div className={MENU_LABEL}>Sort</div>
+                      <div className="flex gap-2">
+                        <Select<SortField>
+                          value={sortPref.sortField}
+                          onChange={(sortField) => { resetGrid(); updateSortPref(sortCategory, { ...sortPref, sortField }); }}
+                          options={[
+                            { value: "title", label: "Title" },
+                            { value: "year", label: "Year" },
+                            { value: "added", label: "Date Added" },
+                            ...(sortIsTv
+                              ? []
+                              : [
+                                  { value: "rating" as const, label: "Rating" },
+                                  { value: "duration" as const, label: "Duration" },
+                                ]),
+                          ]}
+                          className={`min-w-0 flex-1 ${CONTROL}`}
+                          title="Sort by"
+                          aria-label="Sort by"
+                        />
+                        <button
+                          onClick={() => { resetGrid(); updateSortPref(sortCategory, { ...sortPref, desc: !sortPref.desc }); }}
+                          className={`touch-target relative px-3 hover:border-accent/60 ${CONTROL}`}
+                          title={sortPref.desc ? "Descending" : "Ascending"}
+                          aria-label={sortPref.desc ? "Descending" : "Ascending"}
+                        >
+                          {sortPref.desc ? "↓" : "↑"}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
+                <PosterSize view={view} />
               </FilterMenu>
-            )}
+            </div>
+            {activeFilters > 0 && <Pills pills={pills} clear={clearFilters} />}
           </header>
         )}
 
@@ -1090,24 +1111,33 @@ export default function App() {
             title. The padding is the drawer's own width, which narrows in a
             small window so the grid keeps a column. */}
         <div
-          className="relative min-h-0 flex-1 bg-ink-750"
-          style={drawerMedia ? { paddingRight: DRAWER_WIDTH } : undefined}
+          className="relative min-h-0 flex-1"
+          style={drawerMedia ? { marginRight: DRAWER_WIDTH } : undefined}
         >
-          <PosterGrid
-            key={showSearch ? "search" : browseCategory}
-            items={gridItems}
-            loading={loadingGrid && !showSearch}
-            emptyMessage={
-              showSearch
-                ? "No matches found."
-                : EMPTY_MESSAGES[browseCategory] ?? "Nothing here yet."
-            }
-            onSelect={handleSelect}
-            favorites={favorites}
-            onToggleFavorite={toggleFavorite}
-          />
+          <div className={`relative isolate h-full ${overlayShown ? "invisible" : ""}`}>
+            <PosterGrid
+              key={gridCategory}
+              category={gridCategory}
+              preference={view.preference}
+              onWidth={view.setWidth}
+              positions={positions.current}
+              scrollRequest={scrollRequest}
+              inset={inset}
+              onError={playbackError}
+              items={gridItems}
+              loading={(loadingGrid || loadedCategory !== browseCategory) && !showSearch}
+              emptyMessage={
+                showSearch
+                  ? "No matches found."
+                  : activeFilters ? "No matches. Remove a filter to see more titles." : EMPTY_MESSAGES[browseCategory] ?? "Nothing here yet."
+              }
+              onSelect={handleSelect}
+              favorites={favorites}
+              onToggleFavorite={toggleFavorite}
+            />
+          </div>
           {active === "settings" && !showSearch && (
-            <div className="absolute inset-0 overflow-y-auto bg-ink-750 px-8 py-6">
+            <div className="page-overlay absolute inset-0 overflow-y-auto px-8 py-6">
               <Settings
                 status={status}
                 indexing={indexing}
@@ -1122,7 +1152,7 @@ export default function App() {
             </div>
           )}
           {active === "downloads" && !showSearch && (
-            <div className="absolute inset-0 overflow-y-auto bg-ink-750 px-8 py-6">
+            <div className="page-overlay absolute inset-0 overflow-y-auto px-8 py-6">
               <DownloadsPanel
                 downloads={downloadList}
                 onCancel={cancelDownload}

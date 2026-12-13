@@ -240,10 +240,16 @@ func isInProgress(item *plex.MediaItem) bool {
 // added, continue watching) ignore it. An empty value (Genre "", SortField "")
 // yields each category's historical default.
 type BrowseOptions struct {
-	Genre       string `json:"genre"`     // "" = all genres
-	SortField   string `json:"sortField"` // title | year | added | rating | duration
-	Desc        bool   `json:"desc"`
-	HideForeign bool   `json:"hideForeign"` // drop non-English-language movies
+	Watch       string  `json:"watch"`
+	Server      string  `json:"server"`
+	AddedDays   int     `json:"addedDays"`
+	Year        int     `json:"year"`
+	MinRating   float64 `json:"minRating"`
+	Language    string  `json:"language"`
+	Genre       string  `json:"genre"`     // "" = all genres
+	SortField   string  `json:"sortField"` // title | year | added | rating | duration
+	Desc        bool    `json:"desc"`
+	HideForeign bool    `json:"hideForeign"` // drop non-English-language movies
 }
 
 // ListCategory returns the poster-grid rows for a sidebar category as
@@ -275,7 +281,7 @@ func (a *App) ListCategory(category string, opts BrowseOptions) []MediaCardDTO {
 		return a.warmedCards(out)
 
 	case "tv-shows":
-		cards := a.groupShowCards(c)
+		cards := a.filteredShows(c, opts)
 		// An empty SortField keeps the historical newest-episode-first order;
 		// sortShowCards would otherwise interpret it as title A-Z.
 		if opts.SortField != "" {
@@ -288,13 +294,7 @@ func (a *App) ListCategory(category string, opts BrowseOptions) []MediaCardDTO {
 		var items []*plex.MediaItem
 		for i := range c.Media {
 			m := &c.Media[i]
-			if m.Type != "movie" || !fav[m.Key] {
-				continue
-			}
-			if opts.Genre != "" && !hasTag(m.Genre, opts.Genre) {
-				continue
-			}
-			if opts.HideForeign && m.IsForeignLanguage() {
+			if !fav[m.Key] || !opts.matchesMovie(m) {
 				continue
 			}
 			items = append(items, m)
@@ -308,7 +308,7 @@ func (a *App) ListCategory(category string, opts BrowseOptions) []MediaCardDTO {
 
 	case "favorites-tv":
 		fav := a.favSnapshot()
-		all := a.groupShowCards(c) // ordered by latest added episode, newest first
+		all := a.filteredShows(c, opts) // ordered by latest added episode, newest first
 		cards := make([]MediaCardDTO, 0, len(all))
 		for _, card := range all {
 			if fav[card.Key] {
@@ -408,13 +408,7 @@ const movieGenreLimit = 12
 func sortMovieItems(c *cache.Cache, opts BrowseOptions) []*plex.MediaItem {
 	var items []*plex.MediaItem
 	for i := range c.Media {
-		if c.Media[i].Type != "movie" {
-			continue
-		}
-		if opts.Genre != "" && !hasTag(c.Media[i].Genre, opts.Genre) {
-			continue
-		}
-		if opts.HideForeign && c.Media[i].IsForeignLanguage() {
+		if !opts.matchesMovie(&c.Media[i]) {
 			continue
 		}
 		items = append(items, &c.Media[i])
@@ -613,45 +607,7 @@ func recentShowCards(a *App, c *cache.Cache, limit int) []MediaCardDTO {
 // title (ParentTitle). The first episode encountered supplies a poster. Shows are
 // ordered by their most recently added episode, newest first.
 func (a *App) groupShowCards(c *cache.Cache) []MediaCardDTO {
-	order := []string{}
-	byShow := map[string]*MediaCardDTO{}
-	latestAdded := map[string]int64{}
-	for i := range c.Media {
-		item := &c.Media[i]
-		if item.Type != "episode" || item.ParentTitle == "" {
-			continue
-		}
-		show, ok := byShow[item.ParentTitle]
-		if !ok {
-			card := MediaCardDTO{
-				Key:          "show:" + item.ParentTitle,
-				Type:         "show",
-				Title:        item.ParentTitle,
-				DisplayTitle: item.ParentTitle,
-				Year:         item.Year,
-				ThumbURL:     a.showThumbURL(item, 320, 480),
-			}
-			byShow[item.ParentTitle] = &card
-			order = append(order, item.ParentTitle)
-			show = &card
-		}
-		show.EpisodeCount++
-		if item.AddedAt > latestAdded[item.ParentTitle] {
-			latestAdded[item.ParentTitle] = item.AddedAt
-		}
-	}
-	out := make([]MediaCardDTO, 0, len(order))
-	for _, name := range order {
-		out = append(out, *byShow[name])
-	}
-	sort.Slice(out, func(i, j int) bool {
-		ai, aj := latestAdded[out[i].Title], latestAdded[out[j].Title]
-		if ai != aj {
-			return ai > aj
-		}
-		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
-	})
-	return out
+	return a.filteredShows(c, BrowseOptions{})
 }
 
 // GetSeasons returns the seasons available for a show, ascending.
@@ -781,24 +737,28 @@ func (a *App) Search(query string) []MediaCardDTO {
 		return a.filterMoviesByField(c, field, value)
 	}
 
-	// Candidate set: all movies plus one card per show.
-	candidates := make([]MediaCardDTO, 0, len(c.Media))
+	// Rank titles first. Formatting and registering poster URLs for every
+	// non-matching movie is costly on large libraries.
+	titles := make([]string, 0, len(c.Media))
+	movies := make([]int, 0, len(c.Media))
 	for i := range c.Media {
 		if c.Media[i].Type == "movie" {
-			candidates = append(candidates, a.toCard(&c.Media[i]))
+			titles = append(titles, c.Media[i].Title)
+			movies = append(movies, i)
 		}
 	}
-	candidates = append(candidates, a.groupShowCards(c)...)
-
-	titles := make([]string, len(candidates))
-	for i := range candidates {
-		titles[i] = candidates[i].Title
+	groups := groupTitles(c, BrowseOptions{})
+	for _, g := range groups {
+		titles = append(titles, g.first.ParentTitle)
 	}
-
 	matches := fuzzy.Find(query, titles)
 	out := make([]MediaCardDTO, 0, min(len(matches), searchLimit))
 	for _, m := range matches {
-		out = append(out, candidates[m.Index])
+		if m.Index < len(movies) {
+			out = append(out, a.toCard(&c.Media[movies[m.Index]]))
+		} else {
+			out = append(out, groups[m.Index-len(movies)].card(a))
+		}
 		if len(out) >= searchLimit {
 			break
 		}
@@ -882,39 +842,13 @@ func nonNilCards(in []MediaCardDTO) []MediaCardDTO {
 	return in
 }
 
-// warmPosterCount is how many of a result set's posters are pre-fetched into
-// the disk cache when the set is computed — enough to cover the first few
-// scrolls of a virtualized grid without transcoding the whole library.
-const warmPosterCount = 60
+// Warm a small first screen. PosterGrid requests the actual window and
+// nearby rows after scrolling settles, including the chosen zoom rendition.
+const warmPosterCount = 12
 
-// warmedCards warms the first posters of a result set at interactive priority,
-// schedules the rest as a low-priority background crawl, and returns the set as
-// a guaranteed non-nil slice — a convenience for the many category branches.
-// The crawl is what makes a jump-scroll into the middle of a 10k-item library
-// paint instantly: once it completes (or has passed that region), every poster
-// is a local file serve instead of a Plex transcode round-trip.
 func (a *App) warmedCards(cards []MediaCardDTO) []MediaCardDTO {
 	a.warmCards(cards)
-	a.warmRemainingCards(cards)
 	return nonNilCards(cards)
-}
-
-// warmRemainingCards background-crawls every poster past the warmPosterCount
-// prefix that warmCards covers. Runs on the crawl pool (warmAll), so it never
-// competes with visible-window warms; a newer call supersedes an in-flight one.
-func (a *App) warmRemainingCards(cards []MediaCardDTO) {
-	if a.posters == nil || len(cards) <= warmPosterCount {
-		return
-	}
-	urls := make([]string, 0, len(cards)-warmPosterCount)
-	for i := warmPosterCount; i < len(cards); i++ {
-		if cards[i].ThumbURL != "" {
-			urls = append(urls, cards[i].ThumbURL)
-		}
-	}
-	if len(urls) > 0 {
-		go a.posters.warmAll(urls)
-	}
 }
 
 // WarmPosters pre-fetches the given poster URLs into the disk cache off the UI
@@ -948,6 +882,6 @@ func (a *App) warmCards(cards []MediaCardDTO) {
 		}
 	}
 	if len(urls) > 0 {
-		go a.posters.warm(urls)
+		go a.posters.warmAll(urls)
 	}
 }

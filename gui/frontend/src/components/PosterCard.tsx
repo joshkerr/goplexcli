@@ -1,21 +1,24 @@
-import { useRef } from "react";
+import { memo, useRef, useState } from "react";
 import { isTapOnHidden } from "../lib/touch";
 import type { MediaCard } from "../lib/types";
 import { FilmIcon, StarIcon, StarOutlineIcon, TvIcon } from "./icons";
 
 interface Props {
   media: MediaCard;
-  onClick: () => void;
+  source?: string;
+  onClick: (media: MediaCard) => void;
   // posterHeight fixes the poster box height in px so every card is identical
   // regardless of the source image's aspect ratio. When omitted, the card falls
   // back to a 2:3 aspect ratio.
   posterHeight?: number;
   priority?: boolean;
   favorite?: boolean;
-  onToggleFavorite?: () => void;
+  onToggleFavorite?: (key: string) => void;
 }
 
-export function PosterCard({ media, onClick, posterHeight, priority = false, favorite = false, onToggleFavorite }: Props) {
+export const PosterCard = memo(function PosterCard({ media, source, onClick, posterHeight, priority = false, favorite = false, onToggleFavorite }: Props) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const artwork = source && !failed.includes(source) ? source : media.thumbURL;
   const isShow = media.type === "show";
   const hiddenTap = useRef(false);
   const Placeholder = isShow ? TvIcon : FilmIcon;
@@ -30,8 +33,8 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
 
   return (
     <button
-      onClick={onClick}
-      className="group flex flex-col text-left focus:outline-none"
+      onClick={() => onClick(media)}
+      className="poster-tile group flex min-w-0 flex-col text-left focus:outline-none"
     >
       <div
         className={`relative w-full overflow-hidden rounded-xl bg-ink-600 shadow-card linux:shadow-none ring-1 ring-white/5 transition-transform duration-200 group-hover:-translate-y-1 group-hover:ring-accent/40 ${
@@ -39,22 +42,20 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
         }`}
         style={posterHeight ? { height: posterHeight } : undefined}
       >
-        {media.thumbURL ? (
+        {artwork && !failed.includes(artwork) ? (
           <img
-            src={media.thumbURL}
+            src={artwork}
             alt={media.title}
             loading={priority ? "eager" : "lazy"}
             fetchPriority={priority ? "high" : "auto"}
             decoding="async"
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = "none";
-            }}
+            onError={() => setFailed((urls) => [...urls, artwork])}
           />
         ) : null}
-        {!media.thumbURL && (
-          <div className="flex h-full w-full items-center justify-center text-white/20">
-            <Placeholder width={40} height={40} />
+        {(!artwork || failed.includes(artwork)) && (
+          <div className="poster-placeholder flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center text-white/40">
+            <Placeholder width={40} height={40} /><span className="line-clamp-3 text-sm text-white/80">{media.title}</span>
           </div>
         )}
 
@@ -97,7 +98,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
             onClick={(e) => {
               if (hiddenTap.current) return;
               e.stopPropagation();
-              onToggleFavorite();
+              onToggleFavorite(media.key);
             }}
             className={`touch-target absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 shadow linux:shadow-none transition-opacity hover:bg-black/70 ${
               favorite
@@ -124,7 +125,7 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
         )}
       </div>
 
-      <div className="mt-2 px-0.5">
+      <div className="mt-2 h-10 w-full px-0.5">
         <div className="truncate text-sm font-medium text-white/90 group-hover:text-white">
           {media.title}
         </div>
@@ -134,4 +135,4 @@ export function PosterCard({ media, onClick, posterHeight, priority = false, fav
       </div>
     </button>
   );
-}
+});

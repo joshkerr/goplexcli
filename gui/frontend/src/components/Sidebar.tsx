@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Category, DownloadProgress, Person } from "../lib/types";
 import { TransferCard } from "./TransferCard";
 import { SyncCard, type SyncCardState } from "./SyncCard";
@@ -39,7 +39,7 @@ const ITEMS: NavItem[] = [
 ];
 
 const GROUP_LABEL =
-  "px-3 pb-1.5 pt-4 text-[10px] font-semibold uppercase tracking-widest text-white/30";
+  "px-3 pb-1.5 pt-4 text-[10px] font-semibold uppercase tracking-widest text-white/50";
 
 interface Props {
   active: NavKey;
@@ -92,7 +92,7 @@ export function Sidebar({
   useEffect(() => {
     if (!searchHotkey) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "/" && !((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f")) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       e.preventDefault();
@@ -103,9 +103,25 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [searchHotkey]);
 
+  const nav = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = nav.current!;
+    const selected = el.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!selected) return;
+    const move = () => {
+      el.style.setProperty("--selected-y", selected.offsetTop + "px");
+      el.style.setProperty("--selected-height", selected.offsetHeight + "px");
+    };
+    move();
+    const observer = new ResizeObserver(move);
+    observer.observe(el);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [active, people.length]);
+
   let lastGroup = "";
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-white/5 bg-ink-800/80">
+    <aside data-busy={!!syncCard || activeDownloads.length > 0 ? true : undefined} className="glass-sidebar my-2 ml-2 flex w-60 shrink-0 flex-col overflow-hidden rounded-3xl">
       {/* The brand row doubles as the window drag handle now that there's no
           top bar. */}
       <div
@@ -130,7 +146,7 @@ export function Sidebar({
               : "Sync library — copy the latest index from your sync computer (set in Settings)"
           }
           style={{ ["--wails-draggable" as any]: "no-drag" }}
-          className="rounded-lg border border-white/10 bg-ink-700 p-2 text-white/80 outline-none transition-colors hover:border-accent/60 hover:text-white disabled:opacity-60"
+          className="glass-control border border-white/10 p-2 text-white/80 outline-none transition-colors hover:border-accent/60 hover:text-white disabled:opacity-60"
         >
           <SyncIcon width={14} height={14} className={syncing ? "animate-spin" : ""} />
         </button>
@@ -144,11 +160,13 @@ export function Sidebar({
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/40"
           />
           <input
+            aria-label="Search library"
+            onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onQueryChange(""); } }}
             ref={searchRef}
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Search library…"
-            className="w-full rounded-lg border border-white/10 bg-ink-700 py-2 pl-9 pr-8 text-sm text-white placeholder-white/30 outline-none focus:border-accent/60"
+            className="glass-control w-full border border-white/10 py-2 pl-9 pr-8 text-sm text-white placeholder-white/30 outline-none focus:border-accent/60"
           />
           {query === "" && (
             <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-white/10 px-1.5 font-sans text-[10px] text-white/30">
@@ -172,7 +190,7 @@ export function Sidebar({
         )}
       </div>
 
-      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-4">
+      <nav ref={nav} aria-label="Pages" className="relative min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 pb-4">
         {people.length > 0 && (
           <div>
             <div className={GROUP_LABEL}>People</div>
@@ -199,10 +217,12 @@ export function Sidebar({
             <div key={item.key}>
               {showGroup && <div className={GROUP_LABEL}>{item.group}</div>}
               <button
+                aria-current={isActive ? "page" : undefined}
+                aria-label={item.group === "Favorites" ? "Favorite " + item.label : item.label}
                 onClick={() => onSelect(item.key)}
-                className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                className={`group relative flex w-full items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition-colors ${
                   isActive
-                    ? "bg-accent/15 text-accent-soft"
+                    ? "text-accent-soft"
                     : "text-white/60 hover:bg-white/5 hover:text-white"
                 }`}
               >

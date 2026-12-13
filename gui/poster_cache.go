@@ -35,9 +35,7 @@ const (
 	// value lets a jump-scrolled window fill in parallel instead of trickling in
 	// six at a time — while staying gentle enough not to flood Plex's transcoder.
 	warmConcurrency = 12
-	// warmAllConcurrency bounds the whole-library background crawl. It is kept
-	// low (and on its own semaphore) so the crawl never starves interactive
-	// warms of the visible window, which must win the transcoder's attention.
+	// Keep initial category previews separate from visible-window requests.
 	warmAllConcurrency = 4
 )
 
@@ -133,12 +131,30 @@ func (p *posterCache) close(ctx context.Context) {
 	}
 }
 
+// A fixed set of zoom tiers bounds cache growth. Only registered grid
+// posters can be resized, and Plex credentials never leave this process.
+func (p *posterCache) rendition(id, width string) string {
+	if width != "640" && width != "960" {
+		return id
+	}
+	p.mu.RLock()
+	source, ok := p.sources[id]
+	p.mu.RUnlock()
+	if !ok || source.Width != 320 || source.Height != 480 {
+		return id
+	}
+	source.Width, _ = strconv.Atoi(width)
+	source.Height = source.Width * 3 / 2
+	return posterIDFromURL(p.register(source))
+}
+
 func (p *posterCache) serve(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/posters/")
 	if len(id) != 64 || strings.Contains(id, "/") {
 		http.NotFound(w, r)
 		return
 	}
+	id = p.rendition(id, r.URL.Query().Get("w"))
 	path, err := p.ensureCached(id)
 	if err != nil {
 		if err == errUnknownPoster {
@@ -201,7 +217,9 @@ func (p *posterCache) ensureCached(id string) (string, error) {
 func (p *posterCache) warm(urls []string) {
 	var wg sync.WaitGroup
 	for _, u := range urls {
-		id := posterIDFromURL(u)
+		base, query, _ := strings.Cut(u, "?")
+		id := posterIDFromURL(base)
+		id = p.rendition(id, strings.TrimPrefix(query, "w="))
 		if id == "" {
 			continue
 		}
@@ -216,13 +234,8 @@ func (p *posterCache) warm(urls []string) {
 	wg.Wait()
 }
 
-// warmAll crawls the given posters into the disk cache on a low-concurrency
-// pool separate from warm's, so the crawl fills the whole library over minutes
-// without ever queueing ahead of the visible-window warms. Posters already on
-// disk cost only a stat, so re-crawls after the first fast-forward to the
-// missing tail. Each call supersedes the previous one: the older crawl stops
-// scheduling new fetches at its next iteration (a generation check), keeping a
-// category switch from stacking redundant crawls of overlapping URL sets.
+// warmAll primes a small batch of preview posters. Switching categories
+// supersedes pending work without blocking the visible window's own pool.
 func (p *posterCache) warmAll(urls []string) {
 	gen := p.warmAllGen.Add(1)
 	var wg sync.WaitGroup

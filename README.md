@@ -123,9 +123,11 @@ On Linux the app renders with WebKitGTK hardware acceleration and leaves out bac
    folders with no Plex server (see [Indexing Your Own Media](#indexing-your-own-media-no-plex)).
 2. **Build library** to populate the local cache (shows live progress).
 3. **Browse** Movies, TV Shows, Recently Added, and Continue Watching from the
-   sidebar; **search** filters the grid instantly. On the Movies grid, filter by
-   **genre** and **sort** by title, year, date added, rating, or duration
-   (ascending or descending).
+   sidebar. Select the current category again to return to the top. Use
+   **Cmd/Ctrl+F** or **/** to search, and **Esc** to clear the search.
+   The combined filter panel includes sorting, poster size and filters for
+   genre, watch status, server, date added, year, rating and audio language
+   where available. Use **+** and **−** to resize posters down to two per row.
 4. Open any title for details, then **Play**/**Resume** (MPV) or **Download**
    (rclone, with live progress in the Downloads panel). TV shows drill into
    Season → Episode with multi-select for playlist playback or batch downloads.
