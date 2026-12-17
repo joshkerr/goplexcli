@@ -277,6 +277,8 @@ type ConfigDTO struct {
 	// Artwork embedding for downloads.
 	ArtworkEmbed       bool   `json:"artworkEmbed"`
 	ArtworkOrientation string `json:"artworkOrientation"` // "horizontal" | "vertical"
+	// Play on: 0 follows the GUI window, N is screen N (see Screens).
+	PlayerScreen int `json:"playerScreen"`
 }
 
 // ---- Bound methods: status & config ----
@@ -413,6 +415,7 @@ func (a *App) GetConfig() ConfigDTO {
 			}
 			return "horizontal"
 		}(),
+		PlayerScreen: max(0, cfg.PlayerScreen),
 	}
 }
 
@@ -441,6 +444,7 @@ func (a *App) SaveConfig(dto ConfigDTO) error {
 	} else {
 		cfg.ArtworkOrientation = ""
 	}
+	cfg.PlayerScreen = max(0, dto.PlayerScreen)
 	if err := cfg.Save(); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}

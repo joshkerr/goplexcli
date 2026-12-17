@@ -19,6 +19,7 @@ import type {
   Person,
   RemoteServer,
   RemoteTest,
+  ScreenChoice,
   Season,
   Server,
   ServerSelection,
@@ -32,6 +33,7 @@ type WailsApp = {
   SaveServers(selections: ServerSelection[]): Promise<void>;
   GetConfig(): Promise<AppConfig>;
   SaveConfig(cfg: AppConfig): Promise<void>;
+  Screens(): Promise<ScreenChoice[] | null>;
   Reindex(): Promise<void>;
   Update(): Promise<void>;
   ListCategory(category: string, opts: BrowseOptions): Promise<MediaCard[]>;
@@ -147,6 +149,7 @@ export const api = {
   saveServers: (s: ServerSelection[]) => app().SaveServers(s),
   getConfig: () => app().GetConfig(),
   saveConfig: (c: AppConfig) => app().SaveConfig(c),
+  screens: async () => (await (await waitForApp()).Screens()) ?? [],
   reindex: () => app().Reindex(),
   update: () => app().Update(),
   listCategory: (c: Category, opts: BrowseOptions) =>

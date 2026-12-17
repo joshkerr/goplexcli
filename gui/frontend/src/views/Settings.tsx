@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { api, onEvent } from "../lib/api";
 import { LibraryForm } from "../components/LibraryForm";
 import { LibraryList } from "../components/LibraryList";
+import Select from "../components/Select";
 import type {
   AppConfig,
   LibraryInfo,
   ReindexProgress,
   RemoteServer,
+  ScreenChoice,
   Status,
   UpdateInfo,
 } from "../lib/types";
@@ -54,7 +56,9 @@ export function Settings({
     libraryProbe: false,
     artworkEmbed: true,
     artworkOrientation: "horizontal",
+    playerScreen: 0,
   });
+  const [screens, setScreens] = useState<ScreenChoice[]>([]);
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showTmdbKey, setShowTmdbKey] = useState(false);
@@ -86,6 +90,7 @@ export function Settings({
       setReady(true);
     }).catch(() => onToast("Could not load settings", "error"));
     refreshLibraries();
+    api.screens().then(setScreens).catch(() => {});
     api.appVersion().then(setAppVersion).catch(() => {});
     // Check for a newer GUI release in the background on open.
     api
@@ -174,6 +179,7 @@ export function Settings({
       | "libraryProbe"
       | "artworkEmbed"
       | "artworkOrientation"
+      | "playerScreen"
     >,
     placeholder: string,
     hint?: string
@@ -329,6 +335,38 @@ export function Settings({
           filed under TV Shows/&lt;show&gt;
         </label>
         {field("mpv path", "mpvPath", "mpv", "Override if mpv is not on your PATH.")}
+        {(screens.length > 1 || cfg.playerScreen > 0) && (
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-white/50">
+              Play on
+            </label>
+            <Select
+              className="w-full rounded-lg border border-white/10 bg-ink-800 px-3 py-2.5 text-sm text-white"
+              value={String(cfg.playerScreen ?? 0)}
+              onChange={(v) => setCfg({ ...cfg, playerScreen: Number(v) })}
+              options={[
+                { value: "0", label: "Same screen as goplexcli" },
+                ...screens.map((s) => ({
+                  value: String(s.number),
+                  label: s.label,
+                })),
+                // A chosen screen that is unplugged stays listed.
+                ...(cfg.playerScreen > screens.length
+                  ? [
+                      {
+                        value: String(cfg.playerScreen),
+                        label: `Screen ${cfg.playerScreen} (not connected)`,
+                      },
+                    ]
+                  : []),
+              ]}
+              aria-label="Play on"
+            />
+            <p className="mt-1 text-xs text-white/30">
+              Tab moves playback to the next screen.
+            </p>
+          </div>
+        )}
         {field(
           "rclone path",
           "rclonePath",

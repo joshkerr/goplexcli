@@ -46,6 +46,14 @@ export interface AppConfig {
   libraryProbe: boolean; // run ffprobe for exact durations (slow on cloud mounts)
   artworkEmbed: boolean; // embed cover art into completed downloads
   artworkOrientation: "horizontal" | "vertical";
+  // Monitor mpv plays on: 0 follows the GUI window, N is screen N.
+  playerScreen: number;
+}
+
+/** One monitor, as Settings → Preferences offers it. */
+export interface ScreenChoice {
+  number: number;
+  label: string;
 }
 
 // A folder of media that goplexcli indexes itself (no Plex) and serves from

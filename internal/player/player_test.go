@@ -46,7 +46,7 @@ func TestBuildMPVArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args := buildMPVArgs(tt.urls, tt.socketPath, tt.startPos)
+			args := buildMPVArgs(tt.urls, tt.socketPath, tt.startPos, false, nil)
 
 			hasIPC := false
 			hasStart := false
@@ -232,7 +232,7 @@ func TestErrorLineFromStderrRedactsPlexToken(t *testing.T) {
 func TestBuildMPVArgsScopesSubtitlesPerFile(t *testing.T) {
 	urls := []string{"http://s/ep1", "http://s/ep2", "http://s/ep3"}
 	subs := [][]string{{"http://s/sub/1.en.srt?X-Plex-Token=a:b"}, nil, {"x.srt", "y.ass"}}
-	args := buildMPVArgs(urls, "", 0, subs...)
+	args := buildMPVArgs(urls, "", 0, false, nil, subs...)
 	want := []string{
 		"--{", "--sub-files-append=http://s/sub/1.en.srt?X-Plex-Token=a:b", "http://s/ep1", "--}",
 		"http://s/ep2",
@@ -243,7 +243,7 @@ func TestBuildMPVArgsScopesSubtitlesPerFile(t *testing.T) {
 	}
 
 	// Without subtitles the URLs are passed bare, as before.
-	plain := buildMPVArgs(urls, "", 0)
+	plain := buildMPVArgs(urls, "", 0, false, nil)
 	if strings.Join(plain[len(plain)-3:], " ") != strings.Join(urls, " ") {
 		t.Fatalf("plain args = %q", plain)
 	}

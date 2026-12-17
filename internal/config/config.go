@@ -49,6 +49,11 @@ type Config struct {
 	RclonePath string `json:"rclone_path,omitempty"`
 	FzfPath    string `json:"fzf_path,omitempty"`
 
+	// PlayerScreen is the monitor mpv opens fullscreen on: 0 follows the GUI
+	// window, N is screen N as listed in Settings → Preferences. A screen that
+	// is no longer connected falls back to following the GUI window.
+	PlayerScreen int `json:"player_screen,omitempty"`
+
 	// RclonecpPath optionally points at the rclonecp GUI binary used by the
 	// GUI's "Send to rclonecp" handoff. If empty, PATH and conventional
 	// install locations are searched.

@@ -52,10 +52,14 @@ func buildMPVCommand(cmd string, args ...string) mpvCommand {
 // It connects to MPV over a Unix socket (macOS/Linux) or named pipe (Windows).
 type MPVClient struct {
 	socketPath string
-	conn       interface{ Read([]byte) (int, error); Write([]byte) (int, error); Close() error }
-	reader     *bufio.Reader
-	mu         sync.Mutex
-	requestID  int // Counter for request IDs to match responses
+	conn       interface {
+		Read([]byte) (int, error)
+		Write([]byte) (int, error)
+		Close() error
+	}
+	reader    *bufio.Reader
+	mu        sync.Mutex
+	requestID int // Counter for request IDs to match responses
 }
 
 // NewMPVClient creates a new MPV IPC client for the given socket path.
@@ -295,6 +299,24 @@ func (c *MPVClient) GetFilename() (string, error) {
 	}
 
 	return filename, nil
+}
+
+// GetProperty returns one mpv property's decoded value over IPC, or an error
+// when the property is unavailable (for example osd-width before a window
+// exists) or the connection is gone.
+func (c *MPVClient) GetProperty(name string) (interface{}, error) {
+	resp, err := c.sendCommand(buildMPVCommand("get_property", name))
+	if err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+// SetProperty sets one mpv property over IPC.
+func (c *MPVClient) SetProperty(name string, value interface{}) error {
+	cmd := mpvCommand{Command: []interface{}{"set_property", name, value}}
+	_, err := c.sendCommand(cmd)
+	return err
 }
 
 // GetPlaybackState returns the current playback state information.

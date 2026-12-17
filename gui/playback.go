@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/joshkerr/goplexcli/internal/cache"
@@ -84,7 +87,16 @@ func (a *App) Play(keys []string, resume bool) error {
 		startPos = items[0].ViewOffset / 1000
 	}
 
-	opts := player.PlaybackOptions{SocketPath: socketPath, StartPos: startPos, Subtitles: subtitles}
+	// Place mpv on the chosen monitor (or follow this app's window), and load
+	// the next-screen script when more than one monitor exists.
+	plan := player.PlanScreen(playerScreens(a.mpvScreens()), player.PinScreen, cfg.PlayerScreen)
+	opts := player.PlaybackOptions{
+		SocketPath: socketPath,
+		StartPos:   startPos,
+		Subtitles:  subtitles,
+		Fullscreen: true,
+		Screen:     &plan,
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -102,9 +114,17 @@ func (a *App) Play(keys []string, resume bool) error {
 	}()
 
 	tracking := false
+	var fitWG sync.WaitGroup
 	if err := mpvClient.ConnectWithContext(ctx); err == nil {
 		a.emitPlaybackStatus("playing", items, "")
 		tracker.Start(ctx, 10*time.Second)
+		if mpvFullscreenFitEnabled {
+			fitWG.Add(1)
+			go func() {
+				defer fitWG.Done()
+				runFullscreenFit(ctx, mpvClient, mpvFitInterval, mpvFitWindow)
+			}()
+		}
 		tracking = true
 		defer func() { _ = mpvClient.Close() }()
 	} else if ctx.Err() == nil {
@@ -117,6 +137,7 @@ func (a *App) Play(keys []string, resume bool) error {
 
 	if tracking {
 		tracker.Stop()
+		fitWG.Wait()
 		persistProgress(tracker)
 		// The on-disk cache now has updated resume offsets; drop the in-memory
 		// copy so Continue Watching reflects them on the next browse.
@@ -209,4 +230,172 @@ func (a *App) emit(event string, data interface{}) {
 		return
 	}
 	wruntime.EventsEmit(a.ctx, event, data)
+}
+
+// ---- Fullscreen-fit check ----
+//
+// Windows hands a new top-level mpv window to whichever monitor it likes, and
+// mpv's own fullscreen placement can race its DPI-change handling when the
+// monitor it lands on is scaled differently from the one the window was
+// created on (a 250% laptop panel next to a 300% external display, say). When
+// mpv loses that race the window reports itself fullscreen but spans only part
+// of the monitor, or sits on the wrong one. Pinning the screen (see
+// player.PlanScreen) keeps the window on the right monitor; once it is up, its
+// size is compared with the screen's over IPC and a mismatch is repaired by
+// leaving and re-entering fullscreen, which re-runs mpv's placement now that
+// the DPI has settled.
+
+// mpvFullscreenFitEnabled says whether the post-launch fullscreen check runs.
+// Windows only: the DPI placement race is Windows-only, and mpv's property
+// names and screen numbering only line up with ours there.
+var mpvFullscreenFitEnabled = runtime.GOOS == "windows"
+
+const (
+	// The probe runs often, briefly: mpv's window is up within a second or two
+	// of the socket appearing, and the check is only about initial placement.
+	mpvFitInterval = 250 * time.Millisecond
+	mpvFitWindow   = 8 * time.Second
+	// fitRepairConfirmations is how many consecutive probes must see a mismatch
+	// before it is acted on. mpv's initial fullscreen placement takes a moment,
+	// and a single reading taken mid-transition would trigger a needless toggle.
+	fitRepairConfirmations = 2
+)
+
+// fitProbeProps are the properties the fit check reads, in probe order:
+// whether mpv is fullscreen, the window's size (osd-width/height), and the
+// size of the screen it should be filling (display-width/height).
+var fitProbeProps = []string{
+	"fullscreen", "osd-width", "osd-height", "display-width", "display-height",
+}
+
+// fitVerdict is the fit check's conclusion so far.
+type fitVerdict int
+
+const (
+	fitPending fitVerdict = iota // keep probing
+	fitOK                        // the window fills the screen (or isn't fullscreen)
+	fitRepair                    // toggle fullscreen to re-place the window
+)
+
+// fullscreenFit accumulates one probe's answers and judges them.
+type fullscreenFit struct {
+	fullscreen   bool
+	osdW, osdH   float64
+	dispW, dispH float64
+	seen         map[string]bool
+	mismatches   int
+}
+
+// observe folds one property reading into the check. Unknown names are
+// ignored; an error (property unavailable until the window exists) keeps the
+// check pending.
+func (f *fullscreenFit) observe(name string, data interface{}, err error) fitVerdict {
+	switch name {
+	case "fullscreen", "osd-width", "osd-height", "display-width", "display-height":
+	default:
+		return fitPending
+	}
+	if f.seen == nil {
+		f.seen = make(map[string]bool)
+	}
+	if err != nil {
+		delete(f.seen, name)
+		return fitPending
+	}
+	var ok bool
+	switch name {
+	case "fullscreen":
+		f.fullscreen, ok = data.(bool)
+	case "osd-width":
+		f.osdW, ok = data.(float64)
+	case "osd-height":
+		f.osdH, ok = data.(float64)
+	case "display-width":
+		f.dispW, ok = data.(float64)
+	case "display-height":
+		f.dispH, ok = data.(float64)
+	}
+	if !ok {
+		delete(f.seen, name)
+		return fitPending
+	}
+	f.seen[name] = true
+	// display-height is the last reply of a probe, so judge a whole probe only
+	// once it has arrived and every other value is present.
+	if name != "display-height" || len(f.seen) < len(fitProbeProps) {
+		return fitPending
+	}
+	return f.judge()
+}
+
+// judge decides from one complete probe.
+func (f *fullscreenFit) judge() fitVerdict {
+	if !f.fullscreen {
+		// Nothing to fix: the user has already left fullscreen themselves.
+		return fitOK
+	}
+	if f.osdW <= 0 || f.osdH <= 0 || f.dispW <= 0 || f.dispH <= 0 {
+		// The window isn't up yet.
+		return fitPending
+	}
+	if f.osdW == f.dispW && f.osdH == f.dispH {
+		return fitOK
+	}
+	f.mismatches++
+	if f.mismatches < fitRepairConfirmations {
+		return fitPending
+	}
+	return fitRepair
+}
+
+// probeFullscreenFit reads one probe's properties over IPC, returning the
+// verdict and whether the connection is still usable.
+func probeFullscreenFit(client *progress.MPVClient, f *fullscreenFit) (fitVerdict, bool) {
+	verdict := fitPending
+	for _, name := range fitProbeProps {
+		data, err := client.GetProperty(name)
+		if err != nil && !strings.HasPrefix(err.Error(), "MPV error: ") {
+			return fitPending, false // connection is gone
+		}
+		if v := f.observe(name, data, err); v > verdict {
+			verdict = v
+		}
+		if verdict == fitOK {
+			break
+		}
+	}
+	return verdict, true
+}
+
+// runFullscreenFit probes mpv until the window is verified fullscreen, one
+// repair has been issued, playback ends, or the window expires.
+func runFullscreenFit(ctx context.Context, client *progress.MPVClient, interval, window time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	deadline := time.NewTimer(window)
+	defer deadline.Stop()
+	var fit fullscreenFit
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+			verdict, alive := probeFullscreenFit(client, &fit)
+			switch verdict {
+			case fitRepair:
+				// Leave and re-enter fullscreen, which makes mpv place the
+				// window again from its current, settled monitor and DPI.
+				_ = client.SetProperty("fullscreen", false)
+				_ = client.SetProperty("fullscreen", true)
+				return
+			case fitOK:
+				return
+			}
+			if !alive {
+				return
+			}
+		}
+	}
 }

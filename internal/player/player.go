@@ -120,6 +120,11 @@ type PlaybackOptions struct {
 	// parallel to the stream URLs: Subtitles[i] loads only with stream i.
 	// Shorter than the stream list, or nil, means the rest have none.
 	Subtitles [][]string
+	// Fullscreen opens mpv fullscreen, as the GUI does on Play.
+	Fullscreen bool
+	// Screen chooses the monitor mpv opens fullscreen on and enables Tab to
+	// move playback to the next monitor; nil leaves screen choice to mpv.
+	Screen *ScreenPlan
 }
 
 // MPVPlayer implements the Player interface using mpv media player.
@@ -165,10 +170,23 @@ func (p *MPVPlayer) getPath() string {
 }
 
 // buildMPVArgs constructs the argument list for MPV.
-func buildMPVArgs(urls []string, socketPath string, startPos int, subtitles ...[]string) []string {
+func buildMPVArgs(urls []string, socketPath string, startPos int, fullscreen bool, screen *ScreenPlan, subtitles ...[]string) []string {
 	args := []string{
 		"--force-seekable=yes",
 		"--hr-seek=yes",
+	}
+
+	if fullscreen {
+		args = append(args, "--fs")
+	}
+
+	if screen != nil && screen.Screen != ScreenAny {
+		// Both, so the window is created on the screen it will fill: a window
+		// created on one monitor and fullscreened on another crosses a DPI
+		// boundary, which is what mpv gets wrong.
+		args = append(args,
+			fmt.Sprintf("--screen=%d", screen.Screen),
+			fmt.Sprintf("--fs-screen=%d", screen.Screen))
 	}
 
 	// Add IPC server if specified (Unix socket on macOS/Linux, named pipe on Windows)
@@ -218,13 +236,25 @@ func playWithMPV(mpvPath string, streamURLs []string, opts PlaybackOptions) (*Pl
 	}
 
 	// Build mpv command using buildMPVArgs
-	args := buildMPVArgs(streamURLs, opts.SocketPath, opts.StartPos, opts.Subtitles...)
+	args := buildMPVArgs(streamURLs, opts.SocketPath, opts.StartPos, opts.Fullscreen, opts.Screen, opts.Subtitles...)
+	var prefix []string
 	if menu := prepareMPVMenu(mpvPath); menu != "" {
 		// The right-click menu (see mpvMenuConf); without it mpv shows its own.
 		// mpv reads the file once the first video starts, and this function
 		// blocks until mpv exits, so the file is removed on the way out.
 		defer os.Remove(menu)
-		args = append([]string{mpvMenuArg(menu)}, args...)
+		prefix = append(prefix, mpvMenuArg(menu))
+	}
+	if opts.Screen != nil && len(opts.Screen.ScriptOpts) > 0 {
+		// Tab moves playback to the next monitor (see mpvScreensScript).
+		if screensScript := writeMPVScript("goplexcli-mpv-screens-*.lua", mpvScreensScript); screensScript != "" {
+			defer os.Remove(screensScript)
+			screenPrefix := append([]string{"--script=" + screensScript}, opts.Screen.ScriptOpts...)
+			prefix = append(screenPrefix, prefix...)
+		}
+	}
+	if len(prefix) > 0 {
+		args = append(prefix, args...)
 	}
 
 	cmd := exec.Command(mpvPath, args...)
