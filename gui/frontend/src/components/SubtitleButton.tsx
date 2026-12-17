@@ -48,23 +48,54 @@ function Picker({ item, onClose, onChoose }: {
   const [query, setQuery] = useState(item.type === "episode" ? item.parentTitle : item.title);
   const [languages, setLanguages] = useState(() => localStorage.getItem("goplex:subLanguages") || "en");
   const [key, setKey] = useState("");
+  const [wyzie, setWyzie] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [editing, setEditing] = useState(false);
   const [choice, setChoice] = useState(automatic);
   const [matches, setMatches] = useState<SubtitleMatch[]>([]);
   const [busy, setBusy] = useState("Loading…");
   const [message, setMessage] = useState("");
 
-  async function search() {
+  async function changeProvider(useWyzie: boolean) {
+    setBusy("Loading…");
+    setWyzie(useWyzie);
+    setKey("");
+    setPassword("");
+    setMessage("");
+    setMatches([]);
+    try {
+      const status = await api.subtitleStatus(item.key);
+      setSignedIn(status.signedIn);
+      const configured = useWyzie ? status.wyzie : status.configured;
+      setEditing(!configured);
+      if (configured) await search(useWyzie, false);
+      else setBusy("");
+    } catch (err) { setMessage(String(err)); setBusy(""); }
+  }
+
+  async function login() {
+    setBusy(signedIn ? "Signing out…" : "Signing in…");
+    try {
+      await api.subtitleLogin(signedIn ? "" : username, signedIn ? "" : password);
+      setSignedIn(!signedIn);
+      setMessage(signedIn ? "Signed out." : "Signed in to OpenSubtitles.");
+    } catch (err) { setMessage(String(err)); }
+    finally { setPassword(""); setBusy(""); }
+  }
+
+  async function search(useWyzie = wyzie, save = editing) {
     setBusy("Finding subtitles…");
     setMatches([]);
     setMessage("");
     try {
-      if (editing) {
-        await api.saveSubtitleKey(key);
+      if (save) {
+        await (useWyzie ? api.saveWyzieKey : api.saveSubtitleKey)(key);
         setKey("");
         setEditing(false);
       }
-      const results = await api.searchSubtitles(item.key, query, languages);
+      const results = await api.searchSubtitles(item.key, query, languages, useWyzie);
       localStorage.setItem("goplex:subLanguages", languages);
       setMatches(results);
       if (!results.length) setMessage("No matches. Try another title or language code.");
@@ -86,7 +117,9 @@ function Picker({ item, onClose, onChoose }: {
     api.subtitleStatus(item.key).then(s => {
       if (!live) return;
       setChoice(s.choice);
-      if (s.configured) void search();
+      setWyzie(s.wyzie);
+      setSignedIn(s.signedIn);
+      if (s.wyzie || s.configured) void search(s.wyzie, false);
       else { setEditing(true); setBusy(""); }
     }).catch(err => { setMessage(String(err)); setBusy(""); });
     return () => {
@@ -117,16 +150,19 @@ function Picker({ item, onClose, onChoose }: {
           <CloseIcon width={16} height={16} />
         </button>
       </div>
-      {choice.fileId > 0 && <div className="flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs">
+      {choice.fileId !== 0 && <div className="flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs">
         <span className="truncate text-accent">{label(choice)}</span>
         <button className="ml-auto shrink-0 hover:underline" disabled={!!busy} onClick={() => choose(automatic)}>Use automatic</button>
       </div>}
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); void search(); }}>
         <div className="flex items-center justify-between text-xs text-white/60">
-          <span>OpenSubtitles</span>
+          <select className={input} aria-label="Subtitle provider" value={wyzie ? "Wyzie" : "OpenSubtitles"}
+            disabled={!!busy} onChange={e => void changeProvider(e.target.value === "Wyzie")}>
+            <option>Wyzie</option><option>OpenSubtitles</option>
+          </select>
           {!editing && <button type="button" disabled={!!busy} onClick={() => setEditing(true)}>Change API key</button>}
         </div>
-        {editing && <input className={input+" w-full"} type="password" placeholder="OpenSubtitles API key" aria-label="OpenSubtitles API key"
+        {editing && <input className={input+" w-full"} type="password" placeholder={wyzie ? "Wyzie API key" : "OpenSubtitles API key"} aria-label="Provider API key"
           required autoComplete="off" value={key} onChange={e => setKey(e.target.value)} />}
         <fieldset disabled={!!busy} className="flex gap-2">
           <input required className={input+" flex-1"} aria-label="Movie or show" value={query} onChange={e => setQuery(e.target.value)} />
@@ -134,6 +170,16 @@ function Picker({ item, onClose, onChoose }: {
           <button className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-ink-900 disabled:opacity-60">{editing ? "Save & search" : "Search"}</button>
         </fieldset>
       </form>
+      {!wyzie && !editing && <details className="text-xs text-white/70">
+        <summary className="cursor-pointer">{signedIn ? "OpenSubtitles account" : "Sign in to OpenSubtitles"}</summary>
+        <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); void login(); }}>
+          {!signedIn && <>
+            <input required className={input+" flex-1"} placeholder="Username" aria-label="Username" value={username} onChange={e => setUsername(e.target.value)} />
+            <input required type="password" className={input+" flex-1"} placeholder="Password" aria-label="Password" value={password} onChange={e => setPassword(e.target.value)} />
+          </>}
+          <button className="text-accent" disabled={!!busy}>{signedIn ? "Sign out" : "Sign in"}</button>
+        </form>
+      </details>}
       <p role="status" className="text-xs text-white/60">{busy || message || "Pick a release to use when you play this title."}</p>
       {matches.length > 0 && <div className="min-h-0 overflow-y-auto">
         {matches.map(m => <button key={m.fileId} type="button" disabled={!!busy} onClick={() => choose(m)}

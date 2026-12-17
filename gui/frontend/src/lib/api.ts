@@ -36,9 +36,11 @@ export interface SubtitleMatch {
 }
 
 type WailsApp = {
-  SubtitleStatus(key: string): Promise<{configured: boolean; choice: SubtitleMatch}>;
+  SubtitleStatus(key: string): Promise<{configured: boolean; wyzie: boolean; signedIn: boolean; choice: SubtitleMatch}>;
+  SaveWyzieKey(key: string): Promise<void>;
+  SubtitleLogin(username: string, password: string): Promise<void>;
   SaveSubtitleKey(key: string): Promise<void>;
-  SearchSubtitles(key: string, query: string, languages: string): Promise<SubtitleMatch[]>;
+  SearchSubtitles(key: string, query: string, languages: string, wyzie: boolean): Promise<SubtitleMatch[]>;
   SelectSubtitle(key: string, match: SubtitleMatch): Promise<void>;
   GetStatus(): Promise<Status>;
   Login(username: string, password: string): Promise<Server[]>;
@@ -157,9 +159,11 @@ async function waitForApp(timeoutMs = 5000): Promise<WailsApp> {
 
 export const api = {
   subtitleStatus: (key: string) => app().SubtitleStatus(key),
+  saveWyzieKey: (key: string) => app().SaveWyzieKey(key),
+  subtitleLogin: (username: string, password: string) => app().SubtitleLogin(username, password),
   saveSubtitleKey: (key: string) => app().SaveSubtitleKey(key),
-  searchSubtitles: (key: string, query: string, languages: string) =>
-    app().SearchSubtitles(key, query, languages),
+  searchSubtitles: (key: string, query: string, languages: string, wyzie: boolean) =>
+    app().SearchSubtitles(key, query, languages, wyzie),
   selectSubtitle: (key: string, match: SubtitleMatch) => app().SelectSubtitle(key, match),
   getStatus: async () => (await waitForApp()).GetStatus(),
   login: (u: string, p: string) => app().Login(u, p),

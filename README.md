@@ -138,12 +138,15 @@ On Linux the app renders with WebKitGTK hardware acceleration and leaves out bac
    own connection to the server.
 
    **Subtitles** on a movie or the captions icon beside an episode opens the
-   OpenSubtitles picker. Enter an API key once, search by title and language
+   subtitle picker. Choose Wyzie or OpenSubtitles, enter its API key once, search by title and language
    code (for example, `en` or `en,fr`), and pick a release before playing.
    Movies include their year and episodes include their season and number.
    Play and Resume reuse the downloaded SRT. Choose **Use automatic** to
-   return to the normal Plex and sidecar tracks. The key is stored in
-   `opensubtitles.key` (0600) in the config directory. Selections and SRTs
+   return to the normal Plex and sidecar tracks. Wyzie is the default when configured.
+   The config directory stores `wyzie.key` and `opensubtitles.key` with mode 0600.
+   Signing in to OpenSubtitles saves only the session in `opensubtitles.token`
+   (0600). After expiry, API-key access continues until you sign in again.
+   Selections and SRTs
    stay on this computer under `subtitles/` in that directory.
 
    Opening or closing the details pane keeps the poster grid at the same titles.

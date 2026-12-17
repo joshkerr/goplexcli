@@ -72,3 +72,34 @@ func TestDownload(t *testing.T) {
 		t.Error("allowed insecure download link")
 	}
 }
+
+func TestVIPDownloadFallback(t *testing.T) {
+	c := New("test", "1.0")
+	c.Token = "a.eyJleHAiOjQxMDI0NDQ4MDB9.b"
+	calls := 0
+	c.http.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			if r.URL.Host != "vip-api.opensubtitles.com" || r.Header.Get("Authorization") != "Bearer "+c.Token {
+				t.Fatal("missing VIP credentials")
+			}
+			denied := response("")
+			denied.StatusCode = 401
+			return denied, nil
+		case 2:
+			if r.URL.Host != "api.opensubtitles.com" || r.Header.Get("Authorization") != "" || r.Header.Get("Api-Key") != "test" {
+				t.Fatal("invalid fallback credentials")
+			}
+			return response(`{"link":"https://files.example/sub.srt"}`), nil
+		default:
+			if r.Header.Get("Authorization") != "" || r.Header.Get("Api-Key") != "" {
+				t.Fatal("credentials leaked to file host")
+			}
+			return response("00:00:01,000 --> 00:00:02,000\nHi"), nil
+		}
+	})
+	if _, err := c.Download(context.Background(), 12); err != nil || calls != 3 {
+		t.Fatal("download fallback failed", err)
+	}
+}

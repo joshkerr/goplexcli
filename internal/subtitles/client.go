@@ -17,6 +17,7 @@ import (
 
 type Client struct {
 	key, agent string
+	Token      string
 	http       *http.Client
 }
 
@@ -27,8 +28,8 @@ func New(key, version string) *Client {
 			if len(via) >= 5 || r.URL.Scheme != "https" {
 				return errors.New("invalid subtitle redirect")
 			}
-			if r.URL.Host != via[0].URL.Host {
-				r.Header.Del("Api-Key")
+			if via[0].Header.Get("Api-Key") != "" {
+				return http.ErrUseLastResponse
 			}
 			return nil
 		},
@@ -116,17 +117,48 @@ func (c *Client) Download(ctx context.Context, id int) ([]byte, error) {
 	return data, nil
 }
 
+var errDenied = errors.New("OpenSubtitles denied access. Check your API key or sign-in")
+
+func (c *Client) Login(ctx context.Context, username, password string) (string, error) {
+	body, _ := json.Marshal(map[string]string{"username": strings.TrimSpace(username), "password": password})
+	var out struct{ Token string }
+	if err := c.api(ctx, "login", body, &out); err != nil {
+		return "", err
+	}
+	if !TokenActive(out.Token) {
+		return "", errors.New("OpenSubtitles returned an invalid session")
+	}
+	return out.Token, nil
+}
+
 func (c *Client) api(ctx context.Context, path string, body []byte, out any) error {
 	if c.key == "" {
 		return errors.New("add an OpenSubtitles API key to search")
+	}
+	if path != "login" && TokenActive(c.Token) {
+		err := c.request(ctx, path, body, out, c.Token)
+		if !errors.Is(err, errDenied) {
+			return err
+		}
+	}
+	return c.request(ctx, path, body, out, "")
+}
+
+func (c *Client) request(ctx context.Context, path string, body []byte, out any, token string) error {
+	base := "https://api.opensubtitles.com/api/v1/"
+	if token != "" {
+		base = "https://vip-api.opensubtitles.com/api/v1/"
 	}
 	method := http.MethodGet
 	if body != nil {
 		method = http.MethodPost
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://api.opensubtitles.com/api/v1/"+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Api-Key", c.key)
 	req.Header.Set("Accept", "application/json")
@@ -153,7 +185,7 @@ func (c *Client) read(req *http.Request) ([]byte, error) {
 	switch resp.StatusCode {
 	case 200:
 	case 401, 403:
-		return nil, errors.New("OpenSubtitles denied access. Check your API key")
+		return nil, errDenied
 	case 406:
 		return nil, errors.New("OpenSubtitles daily download limit reached")
 	case 429:

@@ -18,29 +18,61 @@ import (
 
 // The Wails bridge only needs to know whether a key has been configured.
 type SubtitleStatusDTO struct {
+	Wyzie      bool            `json:"wyzie"`
+	SignedIn   bool            `json:"signedIn"`
 	Configured bool            `json:"configured"`
 	Choice     subtitles.Match `json:"choice"`
 }
 
-func subtitleKey() string {
+func subtitleKey() string { return subtitleCredential("opensubtitles.key") }
+func subtitleCredential(name string) string {
 	dir, err := config.GetConfigDir()
 	if err != nil {
 		return ""
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "opensubtitles.key"))
+	b, _ := os.ReadFile(filepath.Join(dir, name))
 	return strings.TrimSpace(string(b))
 }
 
-func (a *App) SaveSubtitleKey(key string) error {
+func subtitleClient() *subtitles.Client {
+	c := subtitles.New(subtitleKey(), version)
+	c.Token = subtitleCredential("opensubtitles.token")
+	return c
+}
+
+func (a *App) SubtitleLogin(username, password string) error {
+	dir, err := config.GetConfigDir()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "opensubtitles.token")
+	if username == "" && password == "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	token, err := subtitleClient().Login(ctx, username, password)
+	if err != nil {
+		return err
+	}
+	return writeSubtitleFile(path, []byte(token))
+}
+
+func (a *App) SaveSubtitleKey(key string) error { return saveProviderKey("opensubtitles.key", key) }
+func (a *App) SaveWyzieKey(key string) error    { return saveProviderKey("wyzie.key", key) }
+func saveProviderKey(name, key string) error {
 	key = strings.TrimSpace(key)
 	if key == "" || strings.ContainsAny(key, "\r\n") {
-		return errors.New("enter an OpenSubtitles API key")
+		return errors.New("enter an API key")
 	}
 	dir, err := config.GetConfigDir()
 	if err != nil {
 		return err
 	}
-	return writeSubtitleFile(filepath.Join(dir, "opensubtitles.key"), []byte(key))
+	return writeSubtitleFile(filepath.Join(dir, name), []byte(key))
 }
 
 // The app can start playback while a download is finishing. Publish complete
@@ -78,7 +110,7 @@ func (a *App) subtitleItem(key string) (*plex.MediaItem, error) {
 	return nil, errors.New("movie or episode no longer in library")
 }
 
-func (a *App) SearchSubtitles(key, query, languages string) ([]subtitles.Match, error) {
+func (a *App) SearchSubtitles(key, query, languages string, useWyzie bool) ([]subtitles.Match, error) {
 	it, err := a.subtitleItem(key)
 	if err != nil {
 		return nil, err
@@ -89,7 +121,18 @@ func (a *App) SearchSubtitles(key, query, languages string) ([]subtitles.Match, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return subtitles.New(subtitleKey(), version).Search(ctx, query, languages, it.Year, season, it.Index)
+	if useWyzie {
+		rows, err := a.wyzie.Search(ctx, subtitleCredential("wyzie.key"), query, fmt.Sprint(it.Year), languages, int(season), int(it.Index))
+		if err != nil {
+			return nil, err
+		}
+		matches := make([]subtitles.Match, 0, len(rows))
+		for _, row := range rows {
+			matches = append(matches, subtitles.Match{FileID: row.ID, Language: row.Language, Release: row.Release, Downloads: row.DownloadCount, SDH: row.IsHearingImpaired})
+		}
+		return matches, nil
+	}
+	return subtitleClient().Search(ctx, query, languages, it.Year, season, it.Index)
 }
 
 // The library cache is replaced by LAN sync. Keep local selections separate
@@ -108,7 +151,7 @@ func selectedSubtitle(it *plex.MediaItem) (subtitles.Match, string) {
 	var match subtitles.Match
 	dir, pref, err := subtitlePaths(it)
 	if err == nil {
-		if b, err := os.ReadFile(pref); err == nil && json.Unmarshal(b, &match) == nil && match.FileID > 0 {
+		if b, err := os.ReadFile(pref); err == nil && json.Unmarshal(b, &match) == nil && match.FileID != 0 {
 			path := filepath.Join(dir, fmt.Sprintf("%d.srt", match.FileID))
 			if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 				return match, path
@@ -124,7 +167,7 @@ func (a *App) SubtitleStatus(key string) (SubtitleStatusDTO, error) {
 		return SubtitleStatusDTO{}, err
 	}
 	choice, _ := selectedSubtitle(it)
-	return SubtitleStatusDTO{Configured: subtitleKey() != "", Choice: choice}, nil
+	return SubtitleStatusDTO{Wyzie: subtitleCredential("wyzie.key") != "", SignedIn: subtitles.TokenActive(subtitleCredential("opensubtitles.token")), Configured: subtitleKey() != "", Choice: choice}, nil
 }
 
 // A zero ID restores mpv's normal embedded/sidecar track selection.
@@ -143,14 +186,16 @@ func (a *App) SelectSubtitle(key string, match subtitles.Match) error {
 		}
 		return nil
 	}
-	if match.FileID < 0 {
-		return errors.New("invalid subtitle ID")
-	}
 	path := filepath.Join(dir, fmt.Sprintf("%d.srt", match.FileID))
 	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		data, err := subtitles.New(subtitleKey(), version).Download(ctx, match.FileID)
+		var data []byte
+		if match.FileID < 0 {
+			data, err = a.wyzie.Download(ctx, subtitleCredential("wyzie.key"), match.FileID)
+		} else {
+			data, err = subtitleClient().Download(ctx, match.FileID)
+		}
 		if err != nil {
 			return err
 		}

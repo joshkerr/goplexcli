@@ -18,6 +18,7 @@ import (
 	"github.com/joshkerr/goplexcli/internal/library"
 	"github.com/joshkerr/goplexcli/internal/player"
 	"github.com/joshkerr/goplexcli/internal/plex"
+	"github.com/joshkerr/goplexcli/internal/subtitles"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -26,7 +27,8 @@ import (
 // cached copy of the user config. All heavy lifting is delegated to the shared
 // internal packages.
 type App struct {
-	ctx context.Context
+	wyzie subtitles.Wyzie
+	ctx   context.Context
 
 	mu  sync.RWMutex
 	cfg *config.Config
