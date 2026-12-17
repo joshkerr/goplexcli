@@ -247,26 +247,37 @@ func (t *Tracker) reportPosition(index int, posSeconds float64, state string) {
 }
 
 // reportFinalPosition reports the final position when playback ends.
-// Uses the last known position since MPV may have already exited.
+// Uses the last known position since MPV may have already exited, and
+// refines it only with a positive same-item position: after EOF MPV can
+// reset time-pos/playlist-pos to 0 or the next item, and overwriting the
+// last known position with that would erase watched/resume state.
 func (t *Tracker) reportFinalPosition(lastPos float64, lastIndex int) {
-	if t.plexClient == nil {
-		return
-	}
-
-	// Try to get current position from MPV (may fail if MPV exited)
 	pos := lastPos
 	index := lastIndex
 	if t.mpv != nil {
-		if currentPos, err := t.mpv.GetTimePos(); err == nil {
-			pos = currentPos
-		}
-		if currentIndex, err := t.mpv.GetPlaylistPos(); err == nil {
+		currentPos, posErr := t.mpv.GetTimePos()
+		currentIndex, idxErr := t.mpv.GetPlaylistPos()
+		if index < 0 && idxErr == nil && currentIndex >= 0 && currentIndex < len(t.items) {
 			index = currentIndex
+			if posErr == nil && currentPos > 0 {
+				pos = currentPos
+			}
+		} else if idxErr != nil || currentIndex == index {
+			// Same item still selected (or MPV can't report its index):
+			// take a newer positive position, but never replace the last
+			// known one with 0 after an EOF reset.
+			if posErr == nil && currentPos > 0 {
+				pos = currentPos
+			}
 		}
+		// A different currentIndex means MPV already advanced to the next
+		// playlist item; keep the previous item's last known position.
 	}
 
-	// Report final position if we have valid data
-	if index >= 0 && index < len(t.items) {
+	// Local offset capture does not need a Plex client (reportPosition
+	// records it before the nil-client check), so don't bail out when the
+	// server is unavailable.
+	if index >= 0 && index < len(t.items) && pos > 0 {
 		t.reportPosition(index, pos, "stopped")
 	}
 }

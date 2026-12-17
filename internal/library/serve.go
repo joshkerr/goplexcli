@@ -208,8 +208,11 @@ func TMDBCacheDir(cacheDir string) string {
 }
 
 // ApplyTimeline folds a playback report into an item the way Plex does:
-// the position is remembered while playing or paused, and a stop past 90%
-// of the duration counts as a complete view (position reset, count bumped).
+// the position is remembered while playing or paused, and passing 90% of
+// the duration counts as a complete view (position reset, count bumped)
+// whether the client reports a stop or a near-end playing/paused tick.
+// Clearing a near-end resume point without marking the view watched loses
+// the item from Continue Watching, so both paths share markWatched.
 // It returns whether the item changed.
 func ApplyTimeline(item *plex.MediaItem, state string, timeMs, durationMs int, now time.Time) bool {
 	if durationMs <= 0 {
@@ -219,14 +222,13 @@ func ApplyTimeline(item *plex.MediaItem, state string, timeMs, durationMs int, n
 	switch state {
 	case "stopped":
 		if finished {
-			item.ViewOffset = 0
-			item.ViewCount++
+			markWatched(item)
 		} else {
 			item.ViewOffset = timeMs
 		}
 	case "playing", "paused":
 		if finished {
-			item.ViewOffset = 0
+			markWatched(item)
 		} else {
 			item.ViewOffset = timeMs
 		}
@@ -235,4 +237,15 @@ func ApplyTimeline(item *plex.MediaItem, state string, timeMs, durationMs int, n
 	}
 	item.LastViewedAt = now.Unix()
 	return true
+}
+
+// markWatched completes a view once: reset any resume point and count the
+// play unless the item is already in the completed state. That keeps
+// repeated near-end ticking from inflating ViewCount while still allowing a
+// rewatch (which first wrote a positive ViewOffset) to count again.
+func markWatched(item *plex.MediaItem) {
+	if item.ViewOffset != 0 || item.ViewCount == 0 {
+		item.ViewOffset = 0
+		item.ViewCount++
+	}
 }

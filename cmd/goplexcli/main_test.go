@@ -23,6 +23,16 @@ func TestBuildContinueWatching(t *testing.T) {
 	if got[0].Title != "InProgressNew" || got[1].Title != "InProgressOld" {
 		t.Errorf("wrong order: got %q then %q", got[0].Title, got[1].Title)
 	}
+
+	// A watched episode brings the show's next-up episode into the hub.
+	withShow := append(media,
+		plex.MediaItem{Type: "episode", Title: "S4E2", ParentTitle: "The West Wing", ParentIndex: 4, Index: 2, Duration: 1000, ViewCount: 1, LastViewedAt: 60},
+		plex.MediaItem{Type: "episode", Title: "S4E3", ParentTitle: "The West Wing", ParentIndex: 4, Index: 3, Duration: 1000},
+	)
+	got = buildContinueWatching(withShow)
+	if len(got) != 3 || got[1].Title != "S4E3" {
+		t.Errorf("expected next-up S4E3 between in-progress items, got %+v", got)
+	}
 }
 
 func TestBuildRecentlyAdded(t *testing.T) {

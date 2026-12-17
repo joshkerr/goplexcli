@@ -511,19 +511,16 @@ it does not need Plex credentials or a media cache.`,
 // recentlyAddedLimit caps how many items the "Recently Added" hub shows.
 const recentlyAddedLimit = 50
 
-// buildContinueWatching returns items with resumable playback progress, most
-// recently watched first. Progress reflects cache freshness ('cache reindex'
+// buildContinueWatching returns the Continue Watching entries: in-progress
+// items plus the next-up episode for shows with watched episodes, newest
+// activity first. Progress reflects cache freshness ('cache reindex'
 // refreshes it for older items).
 func buildContinueWatching(media []plex.MediaItem) []plex.MediaItem {
-	var out []plex.MediaItem
-	for i := range media {
-		if ui.HasResumableProgress(&media[i]) {
-			out = append(out, media[i])
-		}
+	entries := library.ContinueWatching(media)
+	out := make([]plex.MediaItem, len(entries))
+	for i, it := range entries {
+		out[i] = *it
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].LastViewedAt > out[j].LastViewedAt
-	})
 	return out
 }
 
@@ -1175,12 +1172,7 @@ func runBrowse(cmd *cobra.Command, args []string) error {
 	// Count items with resumable progress to decide whether to offer the
 	// "Continue Watching" hub. This reflects the cache's freshness; run
 	// 'cache reindex' to refresh progress on older items.
-	continueCount := 0
-	for i := range mediaCache.Media {
-		if ui.HasResumableProgress(&mediaCache.Media[i]) {
-			continueCount++
-		}
-	}
+	continueCount := len(buildContinueWatching(mediaCache.Media))
 
 browseLoop:
 	for {

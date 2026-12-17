@@ -90,7 +90,10 @@ func TestBrowseCategories(t *testing.T) {
 		t.Errorf("recent movies: %+v", p)
 	}
 	p = ix.Browse(Query{Category: "continue"}, fav)
-	if p.Total != 1 || p.Items[0].Title != "Alien" || p.Items[0].ProgressPct != 50 {
+	// Alien is in progress; Severance S1E2 is watched so its next-up S2E1
+	// joins Continue Watching (newest activity first: Alien's stamp 50).
+	if p.Total != 2 || p.Items[0].Title != "Alien" || p.Items[0].ProgressPct != 50 ||
+		p.Items[1].Title != "Ep e3" || p.Items[1].Type != "episode" {
 		t.Errorf("continue: %+v", p)
 	}
 	if p := ix.Browse(Query{Category: "nope"}, fav); p.Total != 0 || p.Items == nil {

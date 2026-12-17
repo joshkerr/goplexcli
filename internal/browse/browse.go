@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/joshkerr/goplexcli/internal/library"
 	"github.com/joshkerr/goplexcli/internal/libserver"
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/sahilm/fuzzy"
@@ -418,13 +419,7 @@ func (ix *Index) Browse(q Query, fav map[string]bool) Page {
 		}
 
 	case "continue":
-		var items []*plex.MediaItem
-		for i := range ix.items {
-			if inProgress(&ix.items[i]) {
-				items = append(items, &ix.items[i])
-			}
-		}
-		sort.SliceStable(items, func(i, j int) bool { return items[i].LastViewedAt > items[j].LastViewedAt })
+		items := library.ContinueWatching(ix.items)
 		total = len(items)
 		start, end := page(total)
 		for _, it := range items[start:end] {
@@ -502,21 +497,28 @@ func nextUp(s *showInfo) *plex.MediaItem {
 	eps := append([]*plex.MediaItem(nil), s.episodes...)
 	sortEpisodes(eps)
 	var resume *plex.MediaItem
-	lastWatched := -1
+	latest := -1
 	for i, ep := range eps {
 		if inProgress(ep) && (resume == nil || ep.LastViewedAt > resume.LastViewedAt) {
 			resume = ep
 		}
-		if ep.ViewCount > 0 {
-			lastWatched = i
+		if ep.ViewCount > 0 && (latest < 0 || ep.LastViewedAt >= eps[latest].LastViewedAt) {
+			latest = i
 		}
 	}
 	if resume != nil {
 		return resume
 	}
-	for i := lastWatched + 1; i < len(eps); i++ {
-		if eps[i].ParentIndex != 0 || len(eps) == 1 {
-			return eps[i]
+	// Start after the most recently watched episode, skipping episodes
+	// already watched, so a rewatch stays in its own season.
+	if latest >= 0 {
+		for i := latest + 1; i < len(eps); i++ {
+			if eps[i].ViewCount > 0 {
+				continue
+			}
+			if eps[i].ParentIndex != 0 || len(eps) == 1 {
+				return eps[i]
+			}
 		}
 	}
 	if len(eps) > 0 {

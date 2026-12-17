@@ -330,8 +330,28 @@ func TestApplyTimeline(t *testing.T) {
 	if !ApplyTimeline(&it, "stopped", 95000, 0, now) || it.ViewOffset != 0 || it.ViewCount != 1 {
 		t.Errorf("stopped near end: %+v", it)
 	}
+	if !ApplyTimeline(&it, "stopped", 96000, 0, now) || it.ViewOffset != 0 || it.ViewCount != 1 {
+		t.Errorf("repeated near-end stop should not double count: %+v", it)
+	}
 	if ApplyTimeline(&it, "bogus", 1, 1, now) {
 		t.Error("bogus state applied")
+	}
+
+	// A near-end playing/paused tick must complete the view instead of
+	// clearing the resume point while leaving ViewCount at zero.
+	near := plex.MediaItem{Duration: 100000, ViewOffset: 50000}
+	if !ApplyTimeline(&near, "playing", 92000, 0, now) || near.ViewOffset != 0 || near.ViewCount != 1 || near.LastViewedAt != 1000 {
+		t.Errorf("near-end playing should mark watched: %+v", near)
+	}
+	if !ApplyTimeline(&near, "playing", 93000, 0, now) || near.ViewCount != 1 {
+		t.Errorf("repeated near-end playing should not double count: %+v", near)
+	}
+	// Rewatching starts with a positive offset again and counts a second view.
+	if !ApplyTimeline(&near, "playing", 10000, 0, now) || near.ViewOffset != 10000 {
+		t.Errorf("rewatch playing: %+v", near)
+	}
+	if !ApplyTimeline(&near, "paused", 95000, 0, now) || near.ViewOffset != 0 || near.ViewCount != 2 {
+		t.Errorf("near-end paused rewatch should mark watched: %+v", near)
 	}
 }
 

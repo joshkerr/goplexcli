@@ -202,10 +202,13 @@ func (c *Cache) IsStale(maxAge time.Duration) bool {
 }
 
 // ApplyOffsets writes playback positions (milliseconds, keyed by media key)
-// into the matching cached items, updating ViewOffset and LastViewedAt. It is
-// used after playback to flush progress into the local cache so items appear in
-// "Continue Watching" immediately, without a full reindex. It returns true if
-// any item was updated. Callers persist the change with Save().
+// into the matching cached items, updating ViewOffset and LastViewedAt. A
+// position past 90% of the item's duration completes the view the same way a
+// near-end timeline stop does: the resume point is cleared and ViewCount is
+// bumped once, so a finished episode still counts as watched (and drives the
+// show's next-up entry). It is used after playback to flush progress into the
+// local cache immediately, without a full reindex. It returns true if any item
+// was updated. Callers persist the change with Save().
 func (c *Cache) ApplyOffsets(offsets map[string]int) bool {
 	if len(offsets) == 0 {
 		return false
@@ -213,11 +216,21 @@ func (c *Cache) ApplyOffsets(offsets map[string]int) bool {
 	now := time.Now().Unix()
 	updated := false
 	for i := range c.Media {
-		if offsetMs, ok := offsets[c.Media[i].Key]; ok {
-			c.Media[i].ViewOffset = offsetMs
-			c.Media[i].LastViewedAt = now
-			updated = true
+		offsetMs, ok := offsets[c.Media[i].Key]
+		if !ok {
+			continue
 		}
+		item := &c.Media[i]
+		if item.Duration > 0 && float64(offsetMs) >= 0.9*float64(item.Duration) {
+			if item.ViewOffset != 0 || item.ViewCount == 0 {
+				item.ViewOffset = 0
+				item.ViewCount++
+			}
+		} else {
+			item.ViewOffset = offsetMs
+		}
+		item.LastViewedAt = now
+		updated = true
 	}
 	return updated
 }

@@ -32,6 +32,24 @@ func TestApplyOffsets(t *testing.T) {
 	if c.Media[1].ViewOffset != 0 {
 		t.Errorf("expected item b untouched, got ViewOffset %d", c.Media[1].ViewOffset)
 	}
+
+	// Past 90% completes the view: resume cleared, watched count bumped once.
+	d := &Cache{Media: []plex.MediaItem{
+		{Key: "ep", Duration: 100000, ViewOffset: 40000},
+	}}
+	if !d.ApplyOffsets(map[string]int{"ep": 95000}) {
+		t.Fatal("ApplyOffsets should report an update for the finished item")
+	}
+	if ep := d.Media[0]; ep.ViewOffset != 0 || ep.ViewCount != 1 {
+		t.Errorf("finished offset should clear resume and mark watched: %+v", ep)
+	}
+	// Repeated flushes of the same near-end offset don't inflate the count.
+	if !d.ApplyOffsets(map[string]int{"ep": 96000}) {
+		t.Fatal("ApplyOffsets should still update LastViewedAt")
+	}
+	if ep := d.Media[0]; ep.ViewOffset != 0 || ep.ViewCount != 1 {
+		t.Errorf("repeated finished offset should not double count: %+v", ep)
+	}
 }
 
 func TestIsStale(t *testing.T) {

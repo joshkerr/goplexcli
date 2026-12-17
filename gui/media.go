@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/joshkerr/goplexcli/internal/cache"
+	"github.com/joshkerr/goplexcli/internal/library"
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/sahilm/fuzzy"
 )
@@ -325,13 +326,7 @@ func (a *App) ListCategory(category string, opts BrowseOptions) []MediaCardDTO {
 		return a.warmedCards(recentShowCards(a, c, 60))
 
 	case "continue-watching":
-		var items []*plex.MediaItem
-		for i := range c.Media {
-			if isInProgress(&c.Media[i]) {
-				items = append(items, &c.Media[i])
-			}
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].LastViewedAt > items[j].LastViewedAt })
+		items := library.ContinueWatching(c.Media)
 		out := make([]MediaCardDTO, 0, len(items))
 		for _, it := range items {
 			out = append(out, a.toCard(it))
