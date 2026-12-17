@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -77,11 +78,6 @@ func (a *App) Play(keys []string, resume bool) error {
 		subtitles = append(subtitles, st.SubtitleURLs)
 	}
 
-	socketPath := progress.GenerateIPCPath()
-	mpvClient := progress.NewMPVClient(socketPath)
-	tracker := progress.NewTracker(items, mpvClient, client)
-	defer os.Remove(socketPath)
-
 	startPos := 0
 	if resume && len(items) == 1 && items[0].ViewOffset > 0 {
 		startPos = items[0].ViewOffset / 1000
@@ -91,12 +87,41 @@ func (a *App) Play(keys []string, resume bool) error {
 	// the next-screen script when more than one monitor exists.
 	plan := player.PlanScreen(playerScreens(a.mpvScreens()), player.PinScreen, cfg.PlayerScreen)
 	opts := player.PlaybackOptions{
-		SocketPath: socketPath,
 		StartPos:   startPos,
 		Subtitles:  subtitles,
-		Fullscreen: true,
+		Fullscreen: runtime.GOOS != "darwin",
 		Screen:     &plan,
 	}
+
+	defer a.emitPlaybackStatus("stopped", items, "")
+	play := func() (bool, error) {
+		return a.playAttempt(items, client, streamURLs, cfg.MPVPath, opts)
+	}
+	played, err := play()
+	var failure *player.PlaybackError
+	if runtime.GOOS != "darwin" || played || !errors.As(err, &failure) || failure.ExitCode != 2 {
+		return err
+	}
+
+	// On macOS mpv can fail to reach a LAN server that just answered our
+	// metadata request. Retry once through the app, with a fresh IPC client.
+	closeRelay, relayErr := relayPlayback(streamURLs, subtitles)
+	if relayErr != nil {
+		return err
+	}
+	defer closeRelay()
+	a.emitPlaybackStatus("preparing", items, "")
+	_, err = play()
+	return err
+}
+
+// playAttempt reports whether mpv reached a playback position. Connecting
+// to the IPC socket alone doesn't mean it managed to open the stream.
+func (a *App) playAttempt(items []*plex.MediaItem, client *plex.Client, streamURLs []string, mpvPath string, opts player.PlaybackOptions) (bool, error) {
+	opts.SocketPath = progress.GenerateIPCPath()
+	defer os.Remove(opts.SocketPath)
+	mpvClient := progress.NewMPVClient(opts.SocketPath)
+	tracker := progress.NewTracker(items, mpvClient, client)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -107,7 +132,7 @@ func (a *App) Play(keys []string, resume bool) error {
 	var outcome *player.PlayOutcome
 	errCh := make(chan error, 1)
 	go func() {
-		o, err := player.PlayMultipleWithOptions(streamURLs, cfg.MPVPath, opts)
+		o, err := player.PlayMultipleWithOptions(streamURLs, mpvPath, opts)
 		outcome = o // synchronized by the errCh send below
 		cancel()
 		errCh <- err
@@ -135,13 +160,16 @@ func (a *App) Play(keys []string, resume bool) error {
 
 	playbackErr := <-errCh
 
+	var played bool
 	if tracking {
 		tracker.Stop()
 		fitWG.Wait()
-		persistProgress(tracker)
-		// The on-disk cache now has updated resume offsets; drop the in-memory
-		// copy so Continue Watching reflects them on the next browse.
-		a.invalidateMedia()
+		if offsets := tracker.Progress(); len(offsets) > 0 {
+			played = true
+			persistProgress(offsets)
+			// Reload Continue Watching on the next browse.
+			a.invalidateMedia()
+		}
 	}
 
 	if playbackErr == nil {
@@ -149,10 +177,7 @@ func (a *App) Play(keys []string, resume bool) error {
 			a.emitPlaybackStatus("warning", items, w)
 		}
 	}
-	a.emitPlaybackStatus("stopped", items, "")
-
-	// Unprefixed: the GUI shows it under a "Playback failed" headline.
-	return playbackErr
+	return played, playbackErr
 }
 
 // silentExitWarning returns a user-facing message when mpv exited "cleanly"
@@ -210,11 +235,7 @@ func resolveItems(c *cache.Cache, keys []string) (items []*plex.MediaItem, missi
 
 // persistProgress flushes tracked playback offsets into the local cache so
 // just-watched items appear in Continue Watching immediately. Best-effort.
-func persistProgress(tracker *progress.Tracker) {
-	offsets := tracker.Progress()
-	if len(offsets) == 0 {
-		return
-	}
+func persistProgress(offsets map[string]int) {
 	c, err := cache.Load()
 	if err != nil {
 		return

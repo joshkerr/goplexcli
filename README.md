@@ -131,6 +131,11 @@ On Linux the app renders with WebKitGTK hardware acceleration and leaves out bac
 4. Open any title for details, then **Play**/**Resume** (MPV) or **Download**
    (rclone, with live progress in the Downloads panel). TV shows drill into
    Season → Episode with multi-select for playlist playback or batch downloads.
+   On macOS, mpv fits the video within the desktop so the Dock stays available.
+   Press **F** in mpv to toggle fullscreen. With multiple displays, choose
+   **Settings → Preferences → Play on** or press **Tab** to move the video.
+   If mpv can't open the stream on macOS, the app retries once through its
+   own connection to the server.
    Opening or closing the details pane keeps the poster grid at the same titles.
    The pane stays on its title while the grid changes beside it: another
    category, a search or a director/cast/genre link, a library sync (the title

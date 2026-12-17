@@ -23,7 +23,7 @@ var plexTokenPattern = regexp.MustCompile(`(?i)(X-Plex-Token=)[^&\s]+`)
 type PlaybackError struct {
 	ExitCode int    // mpv's exit code; -1 when killed by a signal
 	Signal   string // signal name when killed by a signal, "" otherwise
-	Detail   string // most relevant stderr line, "" if mpv wrote nothing useful
+	Detail   string // most relevant output line, "" if mpv wrote nothing useful
 }
 
 func (e *PlaybackError) Error() string {
@@ -43,22 +43,22 @@ func (e *PlaybackError) Error() string {
 type PlayOutcome struct {
 	ExitCode  int    // 0 on clean exit; -1 when killed by a signal
 	Signal    string // signal name when killed by a signal, "" otherwise
-	ErrorLine string // most relevant stderr line, token-redacted
+	ErrorLine string // most relevant output line, token-redacted
 }
 
-// stderrTailLines bounds how much of mpv's stderr is retained for error
+// outputTailLines bounds how much of mpv's output is retained for error
 // reporting; mpv's status line churn would otherwise grow without limit.
-const stderrTailLines = 40
+const outputTailLines = 40
 
-// stderrTail is an io.Writer that keeps the last stderrTailLines lines written
+// outputTail is an io.Writer that keeps the last outputTailLines lines written
 // to it. mpv redraws its status line with \r, so both \r and \n end a line.
-type stderrTail struct {
+type outputTail struct {
 	mu   sync.Mutex
 	line []byte
 	tail []string
 }
 
-func (t *stderrTail) Write(p []byte) (int, error) {
+func (t *outputTail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, b := range p {
@@ -71,34 +71,48 @@ func (t *stderrTail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *stderrTail) push() {
+func (t *outputTail) push() {
 	if len(t.line) > 0 {
 		t.tail = append(t.tail, string(t.line))
-		if len(t.tail) > stderrTailLines {
+		if len(t.tail) > outputTailLines {
 			t.tail = t.tail[1:]
 		}
 	}
 	t.line = t.line[:0]
 }
 
-// Lines returns the retained stderr lines, including any unterminated final line.
-func (t *stderrTail) Lines() []string {
+// Lines returns the retained output lines, including any unterminated final line.
+func (t *outputTail) Lines() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.push()
 	return append([]string(nil), t.tail...)
 }
 
-// errorLineFromStderr picks the stderr line most likely to explain a playback
+// errorLineFromOutput picks the output line most likely to explain a playback
 // failure: the last line mentioning an error, or failing that the last
 // non-empty line.
-func errorLineFromStderr(lines []string) string {
+func errorLineFromOutput(lines []string) string {
+	var failedOpen string
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.ToLower(lines[i])
+		// mpv's final summary would hide the underlying network or file error.
+		if strings.HasPrefix(l, "exiting...") {
+			continue
+		}
+		if strings.HasPrefix(l, "failed to open http") {
+			if failedOpen == "" {
+				failedOpen = lines[i]
+			}
+			continue
+		}
 		if strings.Contains(l, "error") || strings.Contains(l, "failed") ||
 			strings.Contains(l, "cannot") || strings.Contains(l, "unable") {
 			return redactPlexToken(lines[i])
 		}
+	}
+	if failedOpen != "" {
+		return redactPlexToken(failedOpen)
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.TrimSpace(lines[i]) != "" {
@@ -120,9 +134,9 @@ type PlaybackOptions struct {
 	// parallel to the stream URLs: Subtitles[i] loads only with stream i.
 	// Shorter than the stream list, or nil, means the rest have none.
 	Subtitles [][]string
-	// Fullscreen opens mpv fullscreen, as the GUI does on Play.
+	// Fullscreen opens mpv fullscreen. Windowed GUI playback fits the desktop.
 	Fullscreen bool
-	// Screen chooses the monitor mpv opens fullscreen on and enables Tab to
+	// Screen chooses the monitor mpv opens on and enables Tab to
 	// move playback to the next monitor; nil leaves screen choice to mpv.
 	Screen *ScreenPlan
 }
@@ -176,8 +190,17 @@ func buildMPVArgs(urls []string, socketPath string, startPos int, fullscreen boo
 		"--hr-seek=yes",
 	}
 
+	if screen != nil {
+		// GUI streams are direct files. A failed request mustn't trigger
+		// youtube-dl or obscure the original network error.
+		args = append(args, "--no-ytdl", "--no-msg-color")
+	}
 	if fullscreen {
 		args = append(args, "--fs")
+	} else if screen != nil && runtime.GOOS == "darwin" {
+		// macOS fullscreen hides the Dock. Fit the visible desktop instead,
+		// leaving manual fullscreen available in mpv.
+		args = append(args, "--no-fs", "--autofit=100%x100%", "--macos-geometry-calculation=visible")
 	}
 
 	if screen != nil && screen.Screen != ScreenAny {
@@ -259,10 +282,10 @@ func playWithMPV(mpvPath string, streamURLs []string, opts PlaybackOptions) (*Pl
 
 	cmd := exec.Command(mpvPath, args...)
 
-	// Keep the tail of stderr so a failing mpv can explain itself.
-	tail := &stderrTail{}
+	// mpv writes file-open errors to stdout on some builds and stderr on others.
+	tail := &outputTail{}
 	cmd.Stdin = nil
-	cmd.Stdout = nil
+	cmd.Stdout = tail
 	cmd.Stderr = tail
 
 	// On Windows, prevent a stray console window from appearing when launched
@@ -280,7 +303,7 @@ func playWithMPV(mpvPath string, streamURLs []string, opts PlaybackOptions) (*Pl
 	// ending playback and is not an error — but the outcome still carries the
 	// diagnostics.
 	waitErr := cmd.Wait()
-	outcome := &PlayOutcome{ErrorLine: errorLineFromStderr(tail.Lines())}
+	outcome := &PlayOutcome{ErrorLine: errorLineFromOutput(tail.Lines())}
 	if waitErr != nil {
 		var ee *exec.ExitError
 		if errors.As(waitErr, &ee) {

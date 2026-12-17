@@ -815,6 +815,16 @@ Add feature for sorting media by rating
 - Directories: `0755`
 - Temp files with tokens: `0600`
 
+### GUI Playback
+
+- On macOS, fit mpv to the visible desktop to keep the Dock available.
+  Tab recreates the windowed video output on the chosen display. Only use
+  the fullscreen toggle path when already fullscreen on macOS.
+- A macOS mpv exit 2 before any tracked position gets one retry through
+  `gui/playback_relay.go`. Keep the relay on loopback, limited to the
+  resolved files for that play, and preserve byte ranges for seeking.
+  Each attempt needs its own IPC socket and tracker.
+
 ### GUI Poster Pipeline
 
 - `gui/media.go` exposes opaque poster URLs through a loopback-only HTTP server

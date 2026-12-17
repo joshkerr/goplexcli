@@ -1,4 +1,4 @@
--- Tab moves fullscreen playback to the next monitor, wrapping after the last.
+-- Tab moves playback to the next monitor, wrapping after the last.
 --
 -- mpv has no property for how many screens there are, so the app passes the
 -- count in (goplexcli-screens) along with the screen playback opened on
@@ -50,7 +50,9 @@ local function move(target, tries)
     mp.set_property_number("fs-screen", target)
     current = target
     mp.osd_message(string.format("Screen %d of %d", target + 1, count))
-    refullscreen(function()
+    local windowed = mp.get_property("platform") == "darwin"
+        and not mp.get_property_bool("fullscreen")
+    local function landed()
         if not known and tries < count - 1
             and mp.get_property("display-names", "") == before then
             -- The guess was wrong and this was the screen we were on.
@@ -58,12 +60,23 @@ local function move(target, tries)
             return
         end
         known = true
-        if fills() then
+        if windowed or fills() then
             busy = false
         else
             refullscreen(function() busy = false end)
         end
-    end)
+    end
+    if windowed then
+        -- On macOS changing screen alone only affects the next window.
+        -- Recreate the video output on the target without entering fullscreen
+        -- (which would hide the Dock), preserving the configured driver list.
+        local vo = mp.get_property_native("vo")
+        mp.set_property("vo", "null")
+        mp.set_property_native("vo", vo)
+        mp.add_timeout(VERIFY, landed)
+    else
+        refullscreen(landed)
+    end
 end
 
 mp.add_key_binding("TAB", "goplexcli-next-screen", function()

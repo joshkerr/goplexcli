@@ -180,7 +180,7 @@ func TestPlayWithMPVSignalDeathIsError(t *testing.T) {
 	}
 }
 
-func TestErrorLineFromStderr(t *testing.T) {
+func TestErrorLineFromOutput(t *testing.T) {
 	tests := []struct {
 		name  string
 		lines []string
@@ -212,15 +212,15 @@ func TestErrorLineFromStderr(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := errorLineFromStderr(tt.lines); got != tt.want {
+			if got := errorLineFromOutput(tt.lines); got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestErrorLineFromStderrRedactsPlexToken(t *testing.T) {
-	got := errorLineFromStderr([]string{
+func TestErrorLineFromOutputRedactsPlexToken(t *testing.T) {
+	got := errorLineFromOutput([]string{
 		"Failed to open https://plex.example/video?X-Plex-Token=super-secret&quality=original.",
 	})
 	want := "Failed to open https://plex.example/video?X-Plex-Token=[REDACTED]&quality=original."
@@ -246,5 +246,18 @@ func TestBuildMPVArgsScopesSubtitlesPerFile(t *testing.T) {
 	plain := buildMPVArgs(urls, "", 0, false, nil)
 	if strings.Join(plain[len(plain)-3:], " ") != strings.Join(urls, " ") {
 		t.Fatalf("plain args = %q", plain)
+	}
+}
+
+func TestMPVReportsStdoutNetworkError(t *testing.T) {
+	stub := writeStub(t, `#!/bin/sh
+echo '[curl] error: Could not connect to server'
+echo 'Failed to open http://library/video?X-Plex-Token=secret'
+echo 'Exiting... (Errors when loading file)'
+exit 2
+`)
+	outcome, err := playWithMPV(stub, []string{"http://library/video"}, PlaybackOptions{})
+	if err == nil || outcome == nil || outcome.ErrorLine != "[curl] error: Could not connect to server" {
+		t.Fatalf("outcome = %+v, err = %v", outcome, err)
 	}
 }
