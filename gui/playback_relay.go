@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"time"
 )
 
@@ -21,6 +22,10 @@ func relayPlayback(streams []string, subtitles [][]string) (func(), error) {
 	targets := make(map[string]string)
 	register := func(files []string) {
 		for i, raw := range files {
+			// Locally selected SRTs are already readable by mpv.
+			if filepath.IsAbs(raw) {
+				continue
+			}
 			key := "/" + rand.Text()
 			// Keep the filename so mpv can recognize sidecar languages.
 			if u, err := url.Parse(raw); err == nil {

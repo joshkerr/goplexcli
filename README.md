@@ -136,6 +136,16 @@ On Linux the app renders with WebKitGTK hardware acceleration and leaves out bac
    **Settings → Preferences → Play on** or press **Tab** to move the video.
    If mpv can't open the stream on macOS, the app retries once through its
    own connection to the server.
+
+   **Subtitles** on a movie or the captions icon beside an episode opens the
+   OpenSubtitles picker. Enter an API key once, search by title and language
+   code (for example, `en` or `en,fr`), and pick a release before playing.
+   Movies include their year and episodes include their season and number.
+   Play and Resume reuse the downloaded SRT. Choose **Use automatic** to
+   return to the normal Plex and sidecar tracks. The key is stored in
+   `opensubtitles.key` (0600) in the config directory. Selections and SRTs
+   stay on this computer under `subtitles/` in that directory.
+
    Opening or closing the details pane keeps the poster grid at the same titles.
    The pane stays on its title while the grid changes beside it: another
    category, a search or a director/cast/genre link, a library sync (the title

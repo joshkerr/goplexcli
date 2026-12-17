@@ -261,3 +261,12 @@ exit 2
 		t.Fatalf("outcome = %+v, err = %v", outcome, err)
 	}
 }
+
+func TestSelectedSubtitleOnlyAppliesToOneEpisode(t *testing.T) {
+	track := filepath.Join(t.TempDir(), "movie.srt")
+	args := buildMPVArgs([]string{"ep1", "ep2"}, "", 0, false, nil, []string{track})
+	want := "--{ --sid=auto --sub-visibility=yes --sub-files-append=" + track + " ep1 --} ep2"
+	if !strings.HasSuffix(strings.Join(args, " "), want) {
+		t.Errorf("got %q, want %s", args, want)
+	}
+}

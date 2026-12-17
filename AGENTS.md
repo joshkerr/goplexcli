@@ -824,6 +824,10 @@ Add feature for sorting media by rating
   `gui/playback_relay.go`. Keep the relay on loopback, limited to the
   resolved files for that play, and preserve byte ranges for seeking.
   Each attempt needs its own IPC socket and tracker.
+- OpenSubtitles selections in `gui/subtitles.go` are scoped by server and
+  media key. Pass the chosen local SRT only to its playlist entry and leave
+  local paths untouched in the macOS relay. Keep the API key out of responses,
+  file-host requests and the synced library cache.
 
 ### GUI Poster Pipeline
 

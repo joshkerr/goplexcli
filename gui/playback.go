@@ -75,6 +75,11 @@ func (a *App) Play(keys []string, resume bool) error {
 			return fmt.Errorf("failed to get stream URL for %s: %w", it.FormatMediaTitle(), e)
 		}
 		streamURLs = append(streamURLs, st.URL)
+		if _, selected := selectedSubtitle(it); selected != "" {
+			// Keep the chosen track unambiguous even if the server lists
+			// multiple external tracks in the same language.
+			st.SubtitleURLs = []string{selected}
+		}
 		subtitles = append(subtitles, st.SubtitleURLs)
 	}
 

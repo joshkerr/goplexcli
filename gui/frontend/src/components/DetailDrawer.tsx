@@ -10,6 +10,7 @@ import type {
   Season,
 } from "../lib/types";
 import { formatBytes, formatDuration, formatRating } from "../lib/format";
+import { SubtitleButton } from "./SubtitleButton";
 import { ConflictModal } from "./ConflictModal";
 import {
   Action,
@@ -545,6 +546,8 @@ function ItemDrawer(props: Props) {
           >
             {canResume ? `Resume · ${media.progressPct}%` : "Play"}
           </PrimaryAction>
+
+          <SubtitleButton key={media.key} item={media} />
 
           {(canResume || media.type === "movie") && (
             <ActionGroup label="Watch">
@@ -1141,6 +1144,7 @@ function ShowDrawer(props: Props) {
                     )}
                   </span>
                 </button>
+                <SubtitleButton item={ep} compact />
               </li>
             );
           })}

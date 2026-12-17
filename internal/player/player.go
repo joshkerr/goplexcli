@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -238,6 +239,10 @@ func buildMPVArgs(urls []string, socketPath string, startPos int, fullscreen boo
 		// these to this one file. -append adds each as a single item, so a
 		// URL's ":" isn't taken for a path-list separator.
 		args = append(args, "--{")
+		if len(subs) == 1 && filepath.IsAbs(subs[0]) {
+			// A local picker selection overrides the default for this file only.
+			args = append(args, "--sid=auto", "--sub-visibility=yes")
+		}
 		for _, sub := range subs {
 			args = append(args, "--sub-files-append="+sub)
 		}
