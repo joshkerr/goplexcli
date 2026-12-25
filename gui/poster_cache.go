@@ -45,6 +45,9 @@ type posterSource struct {
 	Token     string
 	Width     int
 	Height    int
+	// Raw fetches ThumbPath directly (instead of Plex /photo/:/transcode)
+	// so transparent PNG assets such as clearLogo keep their alpha channel.
+	Raw bool
 }
 
 type posterCache struct {
@@ -79,6 +82,9 @@ func newPosterCache(client *http.Client) *posterCache {
 
 func (p *posterCache) register(source posterSource) string {
 	identity := fmt.Sprintf("%s\x00%s\x00%d\x00%d", source.ServerURL, source.ThumbPath, source.Width, source.Height)
+	if source.Raw {
+		identity += "\x00raw"
+	}
 	sum := sha256.Sum256([]byte(identity))
 	id := hex.EncodeToString(sum[:])
 	p.mu.Lock()
@@ -285,20 +291,45 @@ func (p *posterCache) cachedPath(id string) (string, error) {
 }
 
 func (p *posterCache) fetch(path string, source posterSource) error {
-	endpoint, err := url.Parse(source.ServerURL + "/photo/:/transcode")
-	if err != nil {
-		return err
+	var targetURL string
+	if source.Raw {
+		if strings.HasPrefix(source.ThumbPath, "http://") || strings.HasPrefix(source.ThumbPath, "https://") {
+			// External/static URL (e.g. metadata-static.plex.tv): never send
+			// our Plex token to a third-party host.
+			targetURL = source.ThumbPath
+		} else {
+			thumb := source.ThumbPath
+			if !strings.HasPrefix(thumb, "/") {
+				thumb = "/" + thumb
+			}
+			endpoint, err := url.Parse(strings.TrimRight(source.ServerURL, "/") + thumb)
+			if err != nil {
+				return err
+			}
+			if source.Token != "" {
+				q := endpoint.Query()
+				q.Set("X-Plex-Token", source.Token)
+				endpoint.RawQuery = q.Encode()
+			}
+			targetURL = endpoint.String()
+		}
+	} else {
+		endpoint, err := url.Parse(source.ServerURL + "/photo/:/transcode")
+		if err != nil {
+			return err
+		}
+		q := endpoint.Query()
+		q.Set("width", strconv.Itoa(source.Width))
+		q.Set("height", strconv.Itoa(source.Height))
+		q.Set("minSize", "1")
+		q.Set("upscale", "1")
+		q.Set("url", source.ThumbPath)
+		q.Set("X-Plex-Token", source.Token)
+		endpoint.RawQuery = q.Encode()
+		targetURL = endpoint.String()
 	}
-	q := endpoint.Query()
-	q.Set("width", strconv.Itoa(source.Width))
-	q.Set("height", strconv.Itoa(source.Height))
-	q.Set("minSize", "1")
-	q.Set("upscale", "1")
-	q.Set("url", source.ThumbPath)
-	q.Set("X-Plex-Token", source.Token)
-	endpoint.RawQuery = q.Encode()
 
-	req, err := http.NewRequest(http.MethodGet, endpoint.String(), nil)
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
 	}

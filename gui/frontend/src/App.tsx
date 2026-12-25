@@ -15,8 +15,11 @@ import type {
 } from "./lib/types";
 import { Sidebar, type NavKey } from "./components/Sidebar";
 import { BrowseFilters, emptyFilters, filterPills, Pills, PosterSize, useBrowseControls } from "./components/BrowseControls";
+import { LibrarySpotlight } from "./components/LibrarySpotlight";
 import { PosterGrid, type Position } from "./components/PosterGrid";
+import { ResumeHero } from "./components/ResumeHero";
 import { DetailDrawer } from "./components/DetailDrawer";
+import { shouldShowHero } from "./lib/heroSpotlight";
 import { DRAWER_WIDTH } from "./components/DetailPanel";
 import { DownloadsPanel, isActive } from "./components/DownloadsPanel";
 import { Splash } from "./components/Splash";
@@ -430,6 +433,8 @@ export default function App() {
         // mpv exited before playback was ever seen to start. Only this play's
         // own box goes; a failure or another title's box stays.
         setToasts((t) => t.filter((x) => !(x.tag === tag && x.busy && x.message === label)));
+        // Refresh Hero Showcase progress bars / next-up state after playback ends.
+        setHeroEpoch((n) => n + 1);
       }
     });
     return off;
@@ -764,12 +769,17 @@ export default function App() {
     if (s) loadCategory("movies");
   }, [refreshStatus, loadCategory]);
 
+  // Increment when the library changes (sync, reindex, match fix) so active
+  // Hero Showcases reload their featured slides and enrichments cleanly.
+  const [heroEpoch, setHeroEpoch] = useState(0);
+
   // After a reindex/update/sync the cache changed, so refresh the status
   // counts, the grid data (the grid stays mounted now, so it won't reload on
   // its own when returning from the Settings overlay; the load is quiet, so
   // the grid keeps its place) and the drawer's title.
   const onLibraryChanged = useCallback(async () => {
     const s = await refreshStatus();
+    setHeroEpoch((n) => n + 1);
     loadCategory(browseCategory, { quiet: true });
     void refreshDrawer();
     return s;
@@ -920,6 +930,12 @@ export default function App() {
   ).length;
 
   const playbackError = useCallback((message: string) => toast(message, "error"), [toast]);
+  const openTrailer = useCallback(
+    (url: string) => {
+      api.openExternalURL(url).catch((e: any) => toast(String(e?.message ?? e), "error"));
+    },
+    [toast]
+  );
 
   if (!status) {
     return (
@@ -976,6 +992,34 @@ export default function App() {
   const activeFilters = pills.length;
   const gridCategory = showSearch ? "search" : browseCategory;
   const inset = activeFilters ? 112 : 76;
+  const heroVisible = shouldShowHero(gridCategory, showSearch, activeFilters);
+  const heroPaused = drawerMedia !== null || overlayShown;
+  const heroNode = heroVisible
+    ? gridCategory === "continue-watching"
+      ? (
+        <ResumeHero
+          paused={heroPaused}
+          refreshKey={heroEpoch}
+          mpvAvailable={status.mpvAvailable}
+          onSelect={handleSelect}
+          onSearch={runFieldSearch}
+          onError={playbackError}
+          onOpenTrailer={openTrailer}
+        />
+      )
+      : (
+        <LibrarySpotlight
+          category={gridCategory as "movies" | "tv-shows"}
+          paused={heroPaused}
+          refreshKey={heroEpoch}
+          mpvAvailable={status.mpvAvailable}
+          onSelect={handleSelect}
+          onSearch={runFieldSearch}
+          onError={playbackError}
+          onOpenTrailer={openTrailer}
+        />
+      )
+    : null;
   // Grids get a header (title, count, filter menu); the Downloads and
   // Settings panels have their own headings.
   const showHeader = showSearch || isCategory(active);
@@ -1123,7 +1167,7 @@ export default function App() {
               positions={positions.current}
               scrollRequest={scrollRequest}
               inset={inset}
-              onError={playbackError}
+              hero={heroNode}
               items={gridItems}
               loading={(loadingGrid || loadedCategory !== browseCategory) && !showSearch}
               emptyMessage={
@@ -1147,7 +1191,10 @@ export default function App() {
                 onSync={() => startLibraryOp("sync")}
                 onReindex={() => startLibraryOp("reindex")}
                 onToast={toast}
-                onRemoteServersChanged={refreshRemoteServers}
+                onRemoteServersChanged={() => {
+                  refreshRemoteServers();
+                  setHeroEpoch((n) => n + 1);
+                }}
               />
             </div>
           )}

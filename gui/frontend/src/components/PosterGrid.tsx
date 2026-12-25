@@ -1,10 +1,8 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { gridColumns, posterSource, reflowScrollTop, type GridLayout } from "../lib/gridScroll";
 import type { MediaCard } from "../lib/types";
 import { PosterCard } from "./PosterCard";
-
-import { ResumeHero } from "./ResumeHero";
 import { ChevronDownIcon } from "./icons";
 
 export type Position = GridLayout & { top: number };
@@ -14,7 +12,6 @@ interface Props {
   positions: Map<string, Position>;
   category: string;
   inset: number;
-  onError: (message: string) => void;
   scrollRequest: number;
   items: MediaCard[];
   loading: boolean;
@@ -22,6 +19,10 @@ interface Props {
   onSelect: (media: MediaCard) => void;
   favorites: Set<string>;
   onToggleFavorite: (key: string) => void;
+  /** Optional top-of-page marquee rendered inside the scroll container above
+   *  the virtualized poster grid. Its rendered height is measured via
+   *  ResizeObserver so virtualization and reflow stay exact. */
+  hero?: ReactNode;
 }
 
 // Layout constants (kept in sync with the Tailwind classes below).
@@ -48,11 +49,32 @@ const prefetchedPosters = new Set<string>();
  */
 export const PosterGrid = memo(function PosterGrid({
   items: all, loading, emptyMessage, onSelect, favorites, onToggleFavorite,
-  preference, onWidth, positions, category, inset, scrollRequest, onError,
+  preference, onWidth, positions, category, inset, scrollRequest, hero,
 }: Props) {
-  const hero = category === "continue-watching" ? all[0] : null;
-  const items = useMemo(() => hero ? all.slice(1) : all, [all, hero]);
-  const PAD_Y = inset + (hero ? 320 : 0);
+  const hasHero = !!hero && all.length > 0;
+  // Continue Watching places the #1 item front-and-center in the Hero Showcase;
+  // the grid below carries the remaining items without duplicating #1.
+  const items = useMemo(
+    () => (category === "continue-watching" && hasHero ? all.slice(1) : all),
+    [all, category, hasHero]
+  );
+  const [heroEl, setHeroEl] = useState<HTMLDivElement | null>(null);
+  const [heroHeight, setHeroHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!heroEl || !hasHero) {
+      setHeroHeight(0);
+      return;
+    }
+    const measure = () => {
+      const h = heroEl.offsetHeight;
+      setHeroHeight((prev) => (Math.abs(prev - h) > 0.5 ? h : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(heroEl);
+    return () => ro.disconnect();
+  }, [heroEl, hasHero]);
+  const PAD_Y = hasHero && heroHeight > 0 ? heroHeight : inset;
   const saved = useRef(positions.get(category));
   const previousRequest = useRef(scrollRequest);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
@@ -226,10 +248,12 @@ export const PosterGrid = memo(function PosterGrid({
         </div>
       ) : (
         <>
-          {hero && <div className="hero-slot" style={{ paddingTop: inset }}>
-            <ResumeHero key={hero.key} card={hero} onSelect={onSelect} onError={onError} />
-          </div>}
-          <div style={{ height: hero ? topPad - PAD_Y + 28 : topPad }} />
+          {hasHero && (
+            <div ref={setHeroEl} className="hero-slot" style={{ paddingTop: inset }}>
+              {hero}
+            </div>
+          )}
+          <div style={{ height: hasHero ? Math.max(0, firstRow * rowH) : topPad }} />
           <div
             ref={gridRef}
             className="grid px-8"

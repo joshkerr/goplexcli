@@ -866,3 +866,262 @@ func (c *Client) searchAll(ctx context.Context, path, yearParam, query string, y
 	}
 	return out, nil
 }
+
+// ImageAsset is one backdrop or logo entry returned by TMDB's images append.
+type ImageAsset struct {
+	FilePath    string  `json:"file_path"`
+	ISO6391     string  `json:"iso_639_1"`
+	VoteAverage float64 `json:"vote_average"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+}
+
+// VideoRef is one trailer/teaser returned by TMDB's videos append.
+type VideoRef struct {
+	Key      string `json:"key"`
+	Site     string `json:"site"`
+	Type     string `json:"type"`
+	Official bool   `json:"official"`
+	ISO6391  string `json:"iso_639_1"`
+}
+
+// HeroMeta holds the rich marketing and visual assets used by the GUI's
+// cinematic Hero Showcase (textless backdrop, transparent title logo, portrait
+// poster, tagline, synopsis, acclaim, credits and official YouTube trailer).
+type HeroMeta struct {
+	ID            int
+	Kind          string // "movie" | "tv"
+	Title         string
+	Tagline       string
+	Overview      string
+	ReleaseDate   string
+	Year          int
+	EndYear       int
+	Runtime       int // minutes
+	VoteAverage   float64
+	Certification string
+	Status        string // TV: "Returning Series", "Ended", "Canceled"
+	Genres        []string
+	Networks      []string
+	Studios       []string
+	Directors     []string
+	Creators      []string
+	Cast          []string
+	PosterPath    string
+	BackdropPath  string
+	LogoPath      string
+	TrailerKey    string
+}
+
+type heroImagesPayload struct {
+	Backdrops []ImageAsset `json:"backdrops"`
+	Logos     []ImageAsset `json:"logos"`
+}
+
+type heroVideosPayload struct {
+	Results []VideoRef `json:"results"`
+}
+
+type heroMoviePayload struct {
+	moviePayload
+	Images heroImagesPayload `json:"images"`
+	Videos heroVideosPayload `json:"videos"`
+}
+
+type heroTVPayload struct {
+	tvPayload
+	Tagline     string            `json:"tagline"`
+	Status      string            `json:"status"`
+	LastAirDate string            `json:"last_air_date"`
+	Images      heroImagesPayload `json:"images"`
+	Videos      heroVideosPayload `json:"videos"`
+}
+
+// bestBackdrop picks the highest-voted textless backdrop (ISO6391 == "") so
+// drawn titles and logos don't collide with baked-in lettering, falling back
+// to any backdrop in the list and finally TMDB's default pick.
+func bestBackdrop(backdrops []ImageAsset, fallback string) string {
+	bestPlain, bestPlainVote := "", -1.0
+	bestAny, bestAnyVote := "", -1.0
+	for _, b := range backdrops {
+		if b.FilePath == "" {
+			continue
+		}
+		if b.ISO6391 == "" && b.VoteAverage > bestPlainVote {
+			bestPlain, bestPlainVote = b.FilePath, b.VoteAverage
+		}
+		if b.VoteAverage > bestAnyVote {
+			bestAny, bestAnyVote = b.FilePath, b.VoteAverage
+		}
+	}
+	if bestPlain != "" {
+		return bestPlain
+	}
+	if bestAny != "" {
+		return bestAny
+	}
+	return fallback
+}
+
+// bestLogo picks the cleanest transparent title logo: prefers raster (PNG)
+// over SVG, English ("en") over language-less (""), then highest vote average
+// and widest dimensions.
+func bestLogo(logos []ImageAsset) string {
+	best := ""
+	bestScore := -1
+	bestVote := -1.0
+	bestWidth := -1
+	for _, l := range logos {
+		if l.FilePath == "" {
+			continue
+		}
+		if l.ISO6391 != "" && l.ISO6391 != "en" {
+			continue
+		}
+		score := 0
+		if !strings.HasSuffix(strings.ToLower(l.FilePath), ".svg") {
+			score += 4
+		}
+		if l.ISO6391 == "en" {
+			score += 2
+		}
+		if score > bestScore ||
+			(score == bestScore && l.VoteAverage > bestVote) ||
+			(score == bestScore && l.VoteAverage == bestVote && l.Width > bestWidth) {
+			best, bestScore, bestVote, bestWidth = l.FilePath, score, l.VoteAverage, l.Width
+		}
+	}
+	return best
+}
+
+// bestTrailerKey picks the best YouTube trailer or teaser key from TMDB's
+// videos list (preferring official English trailers).
+func bestTrailerKey(videos []VideoRef) string {
+	best := ""
+	bestScore := -1
+	for _, v := range videos {
+		if v.Key == "" || !strings.EqualFold(v.Site, "YouTube") {
+			continue
+		}
+		score := 0
+		switch v.Type {
+		case "Trailer":
+			score += 10
+		case "Teaser":
+			score += 5
+		default:
+			continue
+		}
+		if v.Official {
+			score += 3
+		}
+		if v.ISO6391 == "" || v.ISO6391 == "en" {
+			score += 2
+		}
+		if score > bestScore {
+			best, bestScore = v.Key, score
+		}
+	}
+	return best
+}
+
+// HeroMovie fetches GET /movie/{id} with credits, certifications, images
+// (textless backdrops + English logos) and videos (YouTube trailers).
+func (c *Client) HeroMovie(ctx context.Context, id int) (*HeroMeta, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("tmdb: invalid movie id %d", id)
+	}
+	var p heroMoviePayload
+	q := url.Values{
+		"append_to_response":     {"credits,release_dates,images,videos"},
+		"include_image_language": {"en,null"},
+	}
+	if err := c.getJSON(ctx, "/movie/"+strconv.Itoa(id), q, &p); err != nil {
+		return nil, err
+	}
+	out := &HeroMeta{
+		ID:           p.ID,
+		Kind:         "movie",
+		Title:        p.Title,
+		Tagline:      p.Tagline,
+		Overview:     p.Overview,
+		ReleaseDate:  p.ReleaseDate,
+		Year:         yearOf(p.ReleaseDate),
+		Runtime:      p.Runtime,
+		VoteAverage:  p.VoteAverage,
+		Genres:       names(p.Genres),
+		Studios:      names(p.ProductionCompanies),
+		Directors:    p.Credits.directors(),
+		Cast:         p.Credits.castNames(),
+		PosterPath:   p.PosterPath,
+		BackdropPath: bestBackdrop(p.Images.Backdrops, p.BackdropPath),
+		LogoPath:     bestLogo(p.Images.Logos),
+		TrailerKey:   bestTrailerKey(p.Videos.Results),
+	}
+	for _, r := range p.ReleaseDates.Results {
+		if r.ISO != "US" {
+			continue
+		}
+		for _, rd := range r.ReleaseDates {
+			if rd.Certification != "" {
+				out.Certification = rd.Certification
+				break
+			}
+		}
+		if out.Certification != "" {
+			break
+		}
+	}
+	return out, nil
+}
+
+// HeroTV fetches GET /tv/{id} with credits, content ratings, images (textless
+// backdrops + English logos) and videos (YouTube trailers).
+func (c *Client) HeroTV(ctx context.Context, id int) (*HeroMeta, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("tmdb: invalid tv id %d", id)
+	}
+	var p heroTVPayload
+	q := url.Values{
+		"append_to_response":     {"credits,content_ratings,images,videos"},
+		"include_image_language": {"en,null"},
+	}
+	if err := c.getJSON(ctx, "/tv/"+strconv.Itoa(id), q, &p); err != nil {
+		return nil, err
+	}
+	out := &HeroMeta{
+		ID:           p.ID,
+		Kind:         "tv",
+		Title:        p.Name,
+		Tagline:      p.Tagline,
+		Overview:     p.Overview,
+		ReleaseDate:  p.FirstAirDate,
+		Year:         yearOf(p.FirstAirDate),
+		VoteAverage:  p.VoteAverage,
+		Status:       p.Status,
+		Genres:       names(p.Genres),
+		Networks:     names(p.Networks),
+		Studios:      names(p.ProductionCompanies),
+		Creators:     names(p.CreatedBy),
+		Cast:         p.Credits.castNames(),
+		PosterPath:   p.PosterPath,
+		BackdropPath: bestBackdrop(p.Images.Backdrops, p.BackdropPath),
+		LogoPath:     bestLogo(p.Images.Logos),
+		TrailerKey:   bestTrailerKey(p.Videos.Results),
+	}
+	if len(p.EpisodeRunTime) > 0 {
+		out.Runtime = p.EpisodeRunTime[0]
+	}
+	if (p.Status == "Ended" || p.Status == "Canceled") && p.LastAirDate != "" {
+		if ey := yearOf(p.LastAirDate); ey > out.Year {
+			out.EndYear = ey
+		}
+	}
+	for _, r := range p.ContentRatings.Results {
+		if r.ISO == "US" && r.Rating != "" {
+			out.Certification = r.Rating
+			break
+		}
+	}
+	return out, nil
+}

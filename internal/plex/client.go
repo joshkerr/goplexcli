@@ -79,7 +79,9 @@ type MediaItem struct {
 	Year             int
 	Type             string // movie, show, season, episode
 	Summary          string
+	Tagline          string  // Marketing tagline when provided by Plex or TMDB
 	Rating           float64
+	AudienceRating   float64 // Audience/community score when provided by Plex
 	Duration         int
 	FilePath         string
 	RclonePath       string
@@ -90,6 +92,7 @@ type MediaItem struct {
 	Thumb            string // Poster/thumbnail URL path (episode still for episodes)
 	GrandparentThumb string // For episodes: the show poster path (grandparentThumb)
 	Art              string // Widescreen background art path ("art"); the show's for episodes
+	ClearLogo        string // Transparent title logo URL path ("clearLogo" from Plex Image array)
 	ServerName       string // Name of the Plex server this item belongs to
 	ServerURL        string // URL of the Plex server this item belongs to
 	ViewOffset       int    // Playback position in milliseconds (0 if not started)
@@ -471,6 +474,20 @@ var pageRetryDelay = 500 * time.Millisecond
 // every successful page so a long index run tolerates occasional blips.
 const pageNetRetries = 2
 
+type plexImage struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+func extractClearLogo(images []plexImage) string {
+	for _, img := range images {
+		if strings.EqualFold(img.Type, "clearLogo") && strings.TrimSpace(img.URL) != "" {
+			return strings.TrimSpace(img.URL)
+		}
+	}
+	return ""
+}
+
 // sectionMetadata mirrors a single item in a library section's Metadata array.
 type sectionMetadata struct {
 	Key                   string       `json:"key"`
@@ -479,12 +496,15 @@ type sectionMetadata struct {
 	OriginalTitle         *string      `json:"originalTitle"`
 	Year                  *int         `json:"year"`
 	Summary               *string      `json:"summary"`
+	Tagline               *string      `json:"tagline"`
 	Rating                *float32     `json:"rating"`
+	AudienceRating        *float32     `json:"audienceRating"`
 	Duration              *int         `json:"duration"`
 	Thumb                 *string      `json:"thumb"`
 	GrandparentThumb      *string      `json:"grandparentThumb"`
 	Art                   *string      `json:"art"`
 	GrandparentArt        *string      `json:"grandparentArt"`
+	GrandparentKey        *string      `json:"grandparentKey"`
 	GrandparentTitle      *string      `json:"grandparentTitle"`
 	ParentTitle           *string      `json:"parentTitle"`
 	Index                 *int         `json:"index"`
@@ -499,6 +519,7 @@ type sectionMetadata struct {
 	Director              []taggedItem `json:"Director"`
 	Genre                 []taggedItem `json:"Genre"`
 	Role                  []taggedItem `json:"Role"`
+	Image                 []plexImage  `json:"Image"`
 	Media                 []struct {
 		Part []struct {
 			File   *string        `json:"file"`
@@ -591,10 +612,13 @@ func (c *Client) getMediaFromSection(ctx context.Context, sectionKey, sectionTyp
 				Year:            valueOrZeroInt(metadata.Year),
 				Type:            "movie",
 				Summary:         valueOrEmpty(metadata.Summary),
+				Tagline:         valueOrEmpty(metadata.Tagline),
 				Rating:          float64(valueOrZeroFloat32(metadata.Rating)),
+				AudienceRating:  float64(valueOrZeroFloat32(metadata.AudienceRating)),
 				Duration:        valueOrZeroInt(metadata.Duration),
 				Thumb:           valueOrEmpty(metadata.Thumb),
 				Art:             valueOrEmpty(metadata.Art),
+				ClearLogo:       extractClearLogo(metadata.Image),
 				ServerName:      c.serverName,
 				ServerURL:       c.serverURL,
 				ViewOffset:      valueOrZeroInt(metadata.ViewOffset),
@@ -640,11 +664,14 @@ func (c *Client) getMediaFromSection(ctx context.Context, sectionKey, sectionTyp
 				Year:             valueOrZeroInt(metadata.Year),
 				Type:             "episode",
 				Summary:          valueOrEmpty(metadata.Summary),
+				Tagline:          valueOrEmpty(metadata.Tagline),
 				Rating:           float64(valueOrZeroFloat32(metadata.Rating)),
+				AudienceRating:   float64(valueOrZeroFloat32(metadata.AudienceRating)),
 				Duration:         valueOrZeroInt(metadata.Duration),
 				Thumb:            valueOrEmpty(metadata.Thumb),
 				GrandparentThumb: valueOrEmpty(metadata.GrandparentThumb),
 				Art:              firstNonEmpty(valueOrEmpty(metadata.GrandparentArt), valueOrEmpty(metadata.Art)),
+				ClearLogo:        extractClearLogo(metadata.Image),
 				ParentTitle:      valueOrEmpty(metadata.GrandparentTitle),
 				GrandTitle:       valueOrEmpty(metadata.ParentTitle),
 				Index:            int64(valueOrZeroInt(metadata.Index)),
@@ -1376,4 +1403,116 @@ func valueOrZeroInt64(v *int64) int64 {
 		return 0
 	}
 	return *v
+}
+
+// ItemDetail holds rich metadata returned on demand by GET /library/metadata/{id},
+// including fields (tagline, audienceRating, clearLogo, show-level overview/cast)
+// that may be absent from flat episode listings or older media caches.
+type ItemDetail struct {
+	Key            string
+	GrandparentKey string
+	Title          string
+	Tagline        string
+	Summary        string
+	Year           int
+	Duration       int
+	Rating         float64
+	AudienceRating float64
+	ContentRating  string
+	Studio         string
+	Thumb          string
+	Art            string
+	ClearLogo      string
+	Directors      []string
+	Genres         []string
+	Cast           []string
+}
+
+type metadataDetailResponse struct {
+	MediaContainer struct {
+		Metadata []sectionMetadata `json:"Metadata"`
+	} `json:"MediaContainer"`
+}
+
+// GetMetadataDetail fetches full metadata for one Plex key (e.g.
+// "/library/metadata/123"). When followGrandparent is true and the returned
+// item carries a grandparentKey (an episode), it fetches the parent show's
+// metadata so callers get show-level art, clearLogo, tagline, overview and cast.
+func (c *Client) GetMetadataDetail(ctx context.Context, itemKey string, followGrandparent bool) (*ItemDetail, error) {
+	detail, err := c.fetchMetadataDetail(ctx, itemKey)
+	if err != nil {
+		return nil, err
+	}
+	if followGrandparent && detail.GrandparentKey != "" {
+		if showDetail, err := c.fetchMetadataDetail(ctx, detail.GrandparentKey); err == nil && showDetail != nil {
+			return showDetail, nil
+		}
+	}
+	return detail, nil
+}
+
+func (c *Client) fetchMetadataDetail(ctx context.Context, itemKey string) (*ItemDetail, error) {
+	itemKey = strings.TrimSpace(itemKey)
+	if itemKey == "" {
+		return nil, fmt.Errorf("empty metadata key")
+	}
+	if !strings.HasPrefix(itemKey, "/") {
+		itemKey = "/" + itemKey
+	}
+	endpoint := strings.TrimRight(c.serverURL, "/") + itemKey
+	sep := "?"
+	if strings.Contains(endpoint, "?") {
+		sep = "&"
+	}
+	if c.token != "" {
+		endpoint += sep + "X-Plex-Token=" + url.QueryEscape(c.token)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create metadata request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Plex-Client-Identifier", "goplexcli")
+	req.Header.Set("X-Plex-Product", "GoplexCLI")
+	req.Header.Set("X-Plex-Version", "1.0")
+
+	resp, err := sectionHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch metadata %s: %w", itemKey, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("plex metadata %s returned HTTP %d", itemKey, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read metadata %s: %w", itemKey, err)
+	}
+	var parsed metadataDetailResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("decode metadata %s: %w", itemKey, err)
+	}
+	if len(parsed.MediaContainer.Metadata) == 0 {
+		return nil, fmt.Errorf("no metadata found for %s", itemKey)
+	}
+	m := parsed.MediaContainer.Metadata[0]
+	return &ItemDetail{
+		Key:            m.Key,
+		GrandparentKey: valueOrEmpty(m.GrandparentKey),
+		Title:          m.Title,
+		Tagline:        valueOrEmpty(m.Tagline),
+		Summary:        valueOrEmpty(m.Summary),
+		Year:           valueOrZeroInt(m.Year),
+		Duration:       valueOrZeroInt(m.Duration),
+		Rating:         float64(valueOrZeroFloat32(m.Rating)),
+		AudienceRating: float64(valueOrZeroFloat32(m.AudienceRating)),
+		ContentRating:  valueOrEmpty(m.ContentRating),
+		Studio:         valueOrEmpty(m.Studio),
+		Thumb:          firstNonEmpty(valueOrEmpty(m.Thumb), valueOrEmpty(m.GrandparentThumb)),
+		Art:            firstNonEmpty(valueOrEmpty(m.Art), valueOrEmpty(m.GrandparentArt)),
+		ClearLogo:      extractClearLogo(m.Image),
+		Directors:      extractTags(m.Director, 0),
+		Genres:         extractTags(m.Genre, 0),
+		Cast:           extractTags(m.Role, castLimit),
+	}, nil
 }

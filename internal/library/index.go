@@ -405,6 +405,7 @@ func applyMovie(item *plex.MediaItem, m *tmdb.Movie) {
 		item.Year = m.Year
 	}
 	item.Summary = m.Overview
+	item.Tagline = m.Tagline
 	item.Rating = m.VoteAverage
 	if m.Runtime > 0 {
 		item.Duration = m.Runtime * 60000

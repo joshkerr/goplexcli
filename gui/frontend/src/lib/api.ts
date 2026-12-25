@@ -10,6 +10,8 @@ import type {
   Category,
   DownloadConflict,
   DownloadProgress,
+  HeroEnrichment,
+  HeroSlideItem,
   LibraryInfo,
   MatchCandidate,
   MatchResult,
@@ -110,6 +112,9 @@ type WailsApp = {
     year: number
   ): Promise<MatchCandidate[] | null>;
   ApplyMatch(key: string, tmdbID: number): Promise<MatchResult>;
+  GetHeroSlides(category: string): Promise<HeroSlideItem[] | null>;
+  GetHeroEnrichment(key: string): Promise<HeroEnrichment>;
+  OpenExternalURL(rawURL: string): Promise<void>;
 };
 
 type WailsRuntime = {
@@ -236,6 +241,10 @@ export const api = {
   ) => (await app().SearchMatches(key, kind, query, year)) ?? [],
   // tmdbID 0 restores automatic matching.
   applyMatch: (key: string, tmdbID: number) => app().ApplyMatch(key, tmdbID),
+  getHeroSlides: async (category: Category) =>
+    (await app().GetHeroSlides(category)) ?? [],
+  getHeroEnrichment: (key: string) => app().GetHeroEnrichment(key),
+  openExternalURL: (rawURL: string) => app().OpenExternalURL(rawURL),
 };
 
 /** Subscribe to a backend event. Returns an unsubscribe function. */

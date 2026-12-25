@@ -104,7 +104,9 @@ export interface Media {
   displayTitle: string;
   year: number;
   summary: string;
+  tagline?: string;
   rating: number;
+  audienceRating?: number;
   duration: number;
   contentRating: string;
   studio: string;
@@ -120,6 +122,7 @@ export interface Media {
   progressPct: number;
   thumbURL: string;
   artURL: string; // widescreen background art for the detail panel; "" when none
+  clearLogoURL?: string;
   aired: string; // release / original air date ("2021-07-23"); "" when unknown
   serverName: string;
   episodeCount: number;
@@ -274,4 +277,67 @@ export interface UpdateInfo {
   available: boolean;
   notesURL: string;
   error: string;
+}
+
+// HeroSlideItem is the instant, cache-backed payload for one Hero Showcase
+// slide on Continue Watching, Movies, or TV Shows (see GetHeroSlides).
+export interface HeroSlideItem {
+  key: string;
+  type: "movie" | "show" | "episode";
+  title: string;
+  subtitle: string;
+  year: number;
+  summary: string;
+  tagline: string;
+  rating: number;
+  audienceRating: number;
+  duration: number; // milliseconds
+  contentRating: string;
+  studio: string;
+  director: string;
+  genre: string;
+  cast: string;
+  serverName: string;
+  addedAt: number; // unix seconds
+  lastViewedAt: number; // unix seconds
+  viewOffset: number; // milliseconds
+  viewCount: number;
+  progressPct: number; // 0-100
+  inProgress: boolean;
+  season: number;
+  episode: number;
+  seasonCount: number;
+  episodeCount: number;
+  unwatchedCount: number;
+  thumbURL: string;
+  artURL: string;
+  clearLogoURL: string;
+  playKeys: string[];
+  playResume: boolean;
+  playLabel: string;
+  detailsKey: string;
+}
+
+// HeroEnrichment is the asynchronously fetched TMDB / live Plex enrichment
+// for one Hero Showcase slide (see GetHeroEnrichment).
+export interface HeroEnrichment {
+  title?: string;
+  logoURL?: string;
+  backdropURL?: string;
+  posterURL?: string;
+  tagline?: string;
+  overview?: string;
+  rating?: number;
+  audienceRating?: number;
+  certification?: string;
+  runtime?: number; // minutes
+  year?: number;
+  endYear?: number;
+  status?: string;
+  genres?: string[];
+  networks?: string[];
+  directors?: string[];
+  creators?: string[];
+  cast?: string[];
+  trailerKey?: string;
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/joshkerr/goplexcli/internal/subtitles"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sync/singleflight"
 )
 
 // App is the Wails backend. Its exported methods are bound into the frontend as
@@ -105,6 +106,13 @@ type App struct {
 	// config and dropped when settings change.
 	artMu sync.Mutex
 	art   *artwork.Processor
+
+	// heroMu/heroCache memoize on-demand TMDB + Plex metadata enrichments for
+	// Hero Showcase slides during the session; singleflight coalesces parallel
+	// requests for the same key.
+	heroMu    sync.RWMutex
+	heroCache map[string]HeroEnrichmentDTO
+	heroGroup singleflight.Group
 }
 
 // NewApp creates a new App. Config is loaded lazily in startup.
@@ -115,6 +123,7 @@ func NewApp() *App {
 		dlCancels:  make(map[string]context.CancelFunc),
 		dlPauseReq: make(map[string]bool),
 		fav:        favorites.NewStore(),
+		heroCache:  make(map[string]HeroEnrichmentDTO),
 	}
 	a.lan = a.newSyncServer()
 	return a
@@ -452,5 +461,6 @@ func (a *App) SaveConfig(dto ConfigDTO) error {
 	}
 	a.reloadConfig()
 	a.invalidateArtworkProcessor()
+	a.invalidateHeroCache()
 	return nil
 }

@@ -20,23 +20,26 @@ type MediaDTO struct {
 	Title         string  `json:"title"`
 	DisplayTitle  string  `json:"displayTitle"`
 	Year          int     `json:"year"`
-	Summary       string  `json:"summary"`
-	Rating        float64 `json:"rating"`
-	Duration      int     `json:"duration"`
-	ContentRating string  `json:"contentRating"`
-	Studio        string  `json:"studio"`
-	Director      string  `json:"director"`
-	Genre         string  `json:"genre"`
-	Cast          string  `json:"cast"`
-	ParentTitle   string  `json:"parentTitle"` // show name (episodes)
-	GrandTitle    string  `json:"grandTitle"`  // season name (episodes)
-	Index         int64   `json:"index"`       // episode number
-	ParentIndex   int64   `json:"parentIndex"` // season number
-	ViewOffset    int     `json:"viewOffset"`
-	ViewCount     int     `json:"viewCount"`
-	ProgressPct   int     `json:"progressPct"`
-	ThumbURL      string  `json:"thumbURL"`
-	ArtURL        string  `json:"artURL"` // widescreen background art for the detail panel; "" when none
+	Summary        string  `json:"summary"`
+	Tagline        string  `json:"tagline,omitempty"`
+	Rating         float64 `json:"rating"`
+	AudienceRating float64 `json:"audienceRating,omitempty"`
+	Duration       int     `json:"duration"`
+	ContentRating  string  `json:"contentRating"`
+	Studio         string  `json:"studio"`
+	Director       string  `json:"director"`
+	Genre          string  `json:"genre"`
+	Cast           string  `json:"cast"`
+	ParentTitle    string  `json:"parentTitle"` // show name (episodes)
+	GrandTitle     string  `json:"grandTitle"`  // season name (episodes)
+	Index          int64   `json:"index"`       // episode number
+	ParentIndex    int64   `json:"parentIndex"` // season number
+	ViewOffset     int     `json:"viewOffset"`
+	ViewCount      int     `json:"viewCount"`
+	ProgressPct    int     `json:"progressPct"`
+	ThumbURL       string  `json:"thumbURL"`
+	ArtURL         string  `json:"artURL"`                 // widescreen background art for the detail panel; "" when none
+	ClearLogoURL   string  `json:"clearLogoURL,omitempty"` // transparent title logo when provided by Plex; "" when none
 	Aired         string  `json:"aired"`  // release / original air date ("2021-07-23"); "" when unknown
 	ServerName    string  `json:"serverName"`
 	EpisodeCount  int     `json:"episodeCount"` // for show rows
@@ -100,6 +103,7 @@ func (a *App) setMedia(c *cache.Cache) {
 	a.mediaMu.Lock()
 	a.mediaCache = c
 	a.mediaMu.Unlock()
+	a.invalidateHeroCache()
 	a.refreshLibraryServer()
 }
 
@@ -108,6 +112,7 @@ func (a *App) invalidateMedia() {
 	a.mediaMu.Lock()
 	a.mediaCache = nil
 	a.mediaMu.Unlock()
+	a.invalidateHeroCache()
 }
 
 // thumbURL registers a token-free, same-origin URL backed by the persistent
@@ -168,34 +173,62 @@ func (a *App) showThumbURL(episode *plex.MediaItem, width, height int) string {
 	})
 }
 
+// clearLogoURL registers a transparent Plex clearLogo asset for serving
+// through the loopback poster cache (keeping Plex tokens out of the browser
+// and preserving PNG alpha transparency).
+func (a *App) clearLogoURL(serverURL, logoPath string) string {
+	if logoPath == "" {
+		return ""
+	}
+	if strings.HasPrefix(logoPath, "http://") || strings.HasPrefix(logoPath, "https://") {
+		return a.posters.register(posterSource{
+			ThumbPath: logoPath,
+			Raw:       true,
+		})
+	}
+	if serverURL == "" {
+		return ""
+	}
+	base := strings.TrimRight(serverURL, "/")
+	return a.posters.register(posterSource{
+		ServerURL: base,
+		ThumbPath: logoPath,
+		Token:     a.config().TokenForURL(base),
+		Raw:       true,
+	})
+}
+
 // toDTO converts a cached MediaItem into its frontend shape.
 func (a *App) toDTO(item *plex.MediaItem) MediaDTO {
 	return MediaDTO{
-		Key:           item.Key,
-		Type:          item.Type,
-		Title:         item.Title,
-		DisplayTitle:  item.FormatMediaTitle(),
-		Year:          item.Year,
-		Summary:       item.Summary,
-		Rating:        item.Rating,
-		Duration:      item.Duration,
-		ContentRating: item.ContentRating,
-		Studio:        item.Studio,
-		Director:      item.Director,
-		Genre:         item.Genre,
-		Cast:          item.Cast,
-		ParentTitle:   item.ParentTitle,
-		GrandTitle:    item.GrandTitle,
-		Index:         item.Index,
-		ParentIndex:   item.ParentIndex,
-		ViewOffset:    item.ViewOffset,
-		ViewCount:     item.ViewCount,
-		ProgressPct:   progressPct(item),
-		ThumbURL:      a.thumbURL(item, 500, 750),
-		ArtURL:        a.artURL(item),
-		Aired:         item.OriginallyAired,
-		ServerName:    item.ServerName,
-		Size:          item.Size,
+		Key:            item.Key,
+		Type:           item.Type,
+		Title:          item.Title,
+		DisplayTitle:   item.FormatMediaTitle(),
+		Year:           item.Year,
+		Summary:        item.Summary,
+		Tagline:        item.Tagline,
+		Rating:         item.Rating,
+		AudienceRating: item.AudienceRating,
+		Duration:       item.Duration,
+		ContentRating:  item.ContentRating,
+		Studio:         item.Studio,
+		Director:       item.Director,
+		Genre:          item.Genre,
+		Cast:           item.Cast,
+		ParentTitle:    item.ParentTitle,
+		GrandTitle:     item.GrandTitle,
+		Index:          item.Index,
+		ParentIndex:    item.ParentIndex,
+		ViewOffset:     item.ViewOffset,
+		ViewCount:      item.ViewCount,
+		ProgressPct:    progressPct(item),
+		ThumbURL:       a.thumbURL(item, 500, 750),
+		ArtURL:         a.artURL(item),
+		ClearLogoURL:   a.clearLogoURL(item.ServerURL, item.ClearLogo),
+		Aired:          item.OriginallyAired,
+		ServerName:     item.ServerName,
+		Size:           item.Size,
 	}
 }
 
@@ -371,6 +404,9 @@ func (a *App) showDTO(c *cache.Cache, title string) (MediaDTO, error) {
 		if !found {
 			dto.Year = item.Year
 			dto.Summary = item.Summary
+			dto.Tagline = item.Tagline
+			dto.Rating = item.Rating
+			dto.AudienceRating = item.AudienceRating
 			dto.Genre = item.Genre
 			// Show-level facts ride on every episode (Plex and the local
 			// index both stamp them there).
@@ -380,6 +416,7 @@ func (a *App) showDTO(c *cache.Cache, title string) (MediaDTO, error) {
 			dto.Cast = item.Cast
 			dto.ThumbURL = a.showThumbURL(item, 500, 750)
 			dto.ArtURL = a.artURL(item)
+			dto.ClearLogoURL = a.clearLogoURL(item.ServerURL, item.ClearLogo)
 			dto.ServerName = item.ServerName
 			found = true
 		}

@@ -16,6 +16,15 @@ export function inputOf(e: { pointerType: string }): "touch" | "mouse" {
   return e.pointerType === "touch" ? "touch" : "mouse";
 }
 
+/** A press that opens a context menu: the right button (which a two-finger
+ * click on the trackpad is), or Control with the left. */
+export function isSecondaryPress(e: { button: number; ctrlKey: boolean }): boolean {
+  return e.button === 2 || (e.button === 0 && e.ctrlKey);
+}
+
+const SECONDARY_WINDOW_MS = 1000;
+let secondaryAt = Number.NEGATIVE_INFINITY;
+
 /** Whether a press on a hover-only control, whose computed opacity was
  * `opacity` as it landed, is a finger on it while it was still hidden. */
 export function isTapOnHidden(e: { pointerType: string }, opacity: string): boolean {
@@ -30,6 +39,9 @@ export function trackInput(): void {
     "pointerdown",
     (e) => {
       root.dataset.input = inputOf(e);
+      if (inputOf(e) !== "mouse" || !isSecondaryPress(e)) {
+        secondaryAt = Number.NEGATIVE_INFINITY;
+      }
     },
     true
   );
@@ -41,4 +53,15 @@ export function trackInput(): void {
     },
     true
   );
+  const onButton = (e: MouseEvent) => {
+    if (isSecondaryPress(e)) secondaryAt = e.timeStamp;
+  };
+  window.addEventListener("mousedown", onButton, true);
+  window.addEventListener("mouseup", onButton, true);
+}
+
+/** Whether this contextmenu event is a real secondary click rather than a
+ * finger held down on a touch screen. */
+export function isSecondaryClick(e: { timeStamp: number }): boolean {
+  return e.timeStamp - secondaryAt < SECONDARY_WINDOW_MS;
 }
