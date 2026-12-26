@@ -3435,16 +3435,17 @@ func configMenuLoop(reader *bufio.Reader, cfg *config.Config) error {
 		fmt.Printf("  5) mpv path                  %s\n", or(cfg.MPVPath, "search PATH"))
 		fmt.Println("Library sync")
 		fmt.Printf("  6) Sync peer (LAN)           %s\n", or(cfg.SyncPeer, "auto-discover"))
+		fmt.Printf("  7) Sync fallback (Tailscale) %s\n", or(cfg.SyncFallbackPeer, "none"))
 		fmt.Println("Download server (goplexcli serve)")
-		fmt.Printf("  7) Listen address            %s\n", or(cfg.ServeListen, "default "+dlserver.DefaultListen))
-		fmt.Printf("  8) Server name               %s\n", or(cfg.ServeName, "hostname"))
+		fmt.Printf("  8) Listen address            %s\n", or(cfg.ServeListen, "default "+dlserver.DefaultListen))
+		fmt.Printf("  9) Server name               %s\n", or(cfg.ServeName, "hostname"))
 		tokenDisplay := infoStyle.Render("(generated on first serve run)")
 		if cfg.ServeToken != "" {
 			tokenDisplay = cfg.ServeToken[:min(10, len(cfg.ServeToken))] + "…"
 		}
-		fmt.Printf("  9) Access token              %s\n", tokenDisplay)
+		fmt.Printf(" 10) Access token              %s\n", tokenDisplay)
 		fmt.Println()
-		fmt.Print("Choose 1-9, s to save, q to quit: ")
+		fmt.Print("Choose 1-10, s to save, q to quit: ")
 
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -3466,10 +3467,12 @@ func configMenuLoop(reader *bufio.Reader, cfg *config.Config) error {
 		case "6":
 			dirty = promptSetting(reader, "Sync peer host[:port]", &cfg.SyncPeer) || dirty
 		case "7":
-			dirty = promptSetting(reader, "Listen address (e.g. :47821 or 192.168.1.50:47821)", &cfg.ServeListen) || dirty
+			dirty = promptSetting(reader, "Sync fallback URL or host[:port] (e.g. https://host.ts.net:47820)", &cfg.SyncFallbackPeer) || dirty
 		case "8":
-			dirty = promptSetting(reader, "Server name shown in remote GUIs", &cfg.ServeName) || dirty
+			dirty = promptSetting(reader, "Listen address (e.g. :47821 or 192.168.1.50:47821)", &cfg.ServeListen) || dirty
 		case "9":
+			dirty = promptSetting(reader, "Server name shown in remote GUIs", &cfg.ServeName) || dirty
+		case "10":
 			fmt.Print("Generate a new access token? Every GUI that registered this server must be updated [y/N]: ")
 			answer, _ := reader.ReadString('\n')
 			if strings.ToLower(strings.TrimSpace(answer)) == "y" {
@@ -4006,11 +4009,13 @@ func runSyncPull(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
 	// The --peer flag overrides the configured sync peer; if neither is set,
-	// fall back to mDNS auto-discovery.
+	// fall back to mDNS auto-discovery (and optional configured fallback peer).
 	peer := syncPullPeer
+	var fallback string
 	if peer == "" {
 		if cfg, err := config.Load(); err == nil {
 			peer = strings.TrimSpace(cfg.SyncPeer)
+			fallback = strings.TrimSpace(cfg.SyncFallbackPeer)
 		}
 	}
 
@@ -4018,9 +4023,13 @@ func runSyncPull(cmd *cobra.Command, args []string) error {
 	var err error
 	fav := favorites.NewStore()
 	if peer != "" {
-		res, err = lansync.SyncFromPeer(ctx, lansync.NormalizePeerAddr(peer), localMeta, fav, progress)
+		res, err = lansync.SyncFromPeerWithFallback(ctx, peer, fallback, localMeta, fav, progress)
 	} else {
 		res, err = lansync.SyncFromLAN(ctx, "", localMeta, fav, progress)
+		if err != nil && fallback != "" {
+			progress("No LAN peer found, trying fallback…")
+			res, err = lansync.SyncFromPeer(ctx, lansync.NormalizePeerAddr(fallback), localMeta, fav, progress)
+		}
 	}
 	if res.FavoritesChanged {
 		fmt.Println(successStyle.Render("✓ Favorites updated from the network"))

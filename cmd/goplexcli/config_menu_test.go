@@ -29,7 +29,8 @@ func TestConfigMenuEditAndSave(t *testing.T) {
 	in := bufio.NewReader(strings.NewReader(
 		"1\nD:/Media\n" + // download directory
 			"2\n" + // toggle sort on
-			"8\nserver-box\n" + // serve name
+			"7\nhttps://kaiser-1.ts.net:47820\n" + // sync fallback
+			"9\nserver-box\n" + // serve name
 			"s\n", // save & exit
 	))
 	if err := configMenuLoop(in, &config.Config{}); err != nil {
@@ -45,6 +46,9 @@ func TestConfigMenuEditAndSave(t *testing.T) {
 	}
 	if !saved.SortDownloads {
 		t.Error("SortDownloads = false, want true after toggle")
+	}
+	if saved.SyncFallbackPeer != "https://kaiser-1.ts.net:47820" {
+		t.Errorf("SyncFallbackPeer = %q, want https://kaiser-1.ts.net:47820", saved.SyncFallbackPeer)
 	}
 	if saved.ServeName != "server-box" {
 		t.Errorf("ServeName = %q, want server-box", saved.ServeName)
@@ -71,11 +75,11 @@ func TestConfigMenuQuitDiscards(t *testing.T) {
 	}
 }
 
-// TestConfigMenuTokenRegen checks that option 9 generates and saves a serve
+// TestConfigMenuTokenRegen checks that option 10 generates and saves a serve
 // token after confirmation.
 func TestConfigMenuTokenRegen(t *testing.T) {
 	isolateConfig(t)
-	in := bufio.NewReader(strings.NewReader("9\ny\ns\n"))
+	in := bufio.NewReader(strings.NewReader("10\ny\ns\n"))
 	if err := configMenuLoop(in, &config.Config{}); err != nil {
 		t.Fatalf("configMenuLoop: %v", err)
 	}

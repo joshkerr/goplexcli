@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -290,7 +291,13 @@ type Peer struct {
 	Addr     string // "host:port" using the first IPv4 address
 }
 
-func (p Peer) baseURL() string { return "http://" + p.Addr }
+func (p Peer) baseURL() string {
+	addr := strings.TrimRight(strings.TrimSpace(p.Addr), "/")
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return addr
+	}
+	return "http://" + addr
+}
 
 // Host returns a friendly machine name for the peer (the hostname without the
 // PID suffix baked into the instance name).
@@ -605,11 +612,56 @@ func SyncFromPeer(ctx context.Context, addr string, local Meta, fav *favorites.S
 	return res, nil
 }
 
+// SyncFromPeerWithFallback tries primary first and, if it cannot be reached,
+// automatically falls back to fallback (e.g. a Tailscale HTTPS URL). Empty
+// values are skipped; if only one address is set it delegates directly.
+func SyncFromPeerWithFallback(ctx context.Context, primary, fallback string, local Meta, fav *favorites.Store, progress func(string)) (Result, error) {
+	report := func(msg string) {
+		if progress != nil {
+			progress(msg)
+		}
+	}
+
+	pAddr := NormalizePeerAddr(primary)
+	fbAddr := NormalizePeerAddr(fallback)
+	if pAddr == "" && fbAddr == "" {
+		return Result{}, fmt.Errorf("no sync peer configured")
+	}
+	if pAddr == "" {
+		return SyncFromPeer(ctx, fbAddr, local, fav, progress)
+	}
+	if fbAddr == "" || fbAddr == pAddr {
+		return SyncFromPeer(ctx, pAddr, local, fav, progress)
+	}
+
+	res, err := SyncFromPeer(ctx, pAddr, local, fav, progress)
+	if err == nil {
+		return res, nil
+	}
+	if ctx.Err() != nil {
+		return res, err
+	}
+	report(fmt.Sprintf("%s unreachable, trying fallback %s…", pAddr, fbAddr))
+	return SyncFromPeer(ctx, fbAddr, local, fav, progress)
+}
+
 // NormalizePeerAddr appends DefaultPort to a bare host (e.g. "ghost-2.local")
-// so users can name a machine without remembering the port.
+// or an http:// URL without an explicit port, while preserving https:// URLs
+// (such as Tailscale Serve endpoints on standard port 443 or explicit ports).
 func NormalizePeerAddr(addr string) string {
-	addr = strings.TrimSpace(addr)
+	addr = strings.TrimRight(strings.TrimSpace(addr), "/")
 	if addr == "" {
+		return addr
+	}
+	if strings.HasPrefix(addr, "https://") || strings.HasPrefix(addr, "http://") {
+		u, err := url.Parse(addr)
+		if err != nil || u.Host == "" {
+			return addr
+		}
+		if u.Scheme == "http" && u.Port() == "" {
+			u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(DefaultPort))
+			return strings.TrimRight(u.String(), "/")
+		}
 		return addr
 	}
 	if _, _, err := net.SplitHostPort(addr); err != nil {

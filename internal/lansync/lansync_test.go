@@ -131,3 +131,60 @@ func TestHostFromInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizePeerAddr(t *testing.T) {
+	cases := map[string]string{
+		"":                                    "",
+		"thevault.local":                      "thevault.local:47820",
+		"192.168.0.155:47820":                 "192.168.0.155:47820",
+		"http://192.168.0.155":                "http://192.168.0.155:47820",
+		"http://192.168.0.155:47820/":         "http://192.168.0.155:47820",
+		"https://kaiser-1.ts.net":             "https://kaiser-1.ts.net",
+		"https://kaiser-1.ts.net:47820/":      "https://kaiser-1.ts.net:47820",
+	}
+	for in, want := range cases {
+		if got := NormalizePeerAddr(in); got != want {
+			t.Errorf("NormalizePeerAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSyncFromPeerWithFallback(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("HOME", tmp)
+
+	src := &cache.Cache{Media: []plex.MediaItem{
+		{Key: "m1", Type: "movie", Title: "Fallback Movie"},
+	}}
+	if err := src.Save(); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+
+	srv := NewServer(CacheMetaFunc())
+	if err := srv.StartOn(0); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Close(context.Background())
+	if srv.Port() == 0 {
+		t.Skip("could not bind LAN sync server in this environment")
+	}
+
+	// Dead primary on localhost (immediately refuses connection).
+	deadSrv := NewServer(nil)
+	if err := deadSrv.StartOn(0); err != nil {
+		t.Fatalf("start dead server: %v", err)
+	}
+	deadAddr := "127.0.0.1:" + strconv.Itoa(deadSrv.Port())
+	deadSrv.Close(context.Background())
+
+	fallbackURL := "http://127.0.0.1:" + strconv.Itoa(srv.Port())
+	res, err := SyncFromPeerWithFallback(context.Background(), deadAddr, fallbackURL, Meta{}, nil, nil)
+	if err != nil {
+		t.Fatalf("SyncFromPeerWithFallback failed: %v", err)
+	}
+	if !res.Updated || res.Cache == nil || len(res.Cache.Media) != 1 || res.Cache.Media[0].Title != "Fallback Movie" {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+}

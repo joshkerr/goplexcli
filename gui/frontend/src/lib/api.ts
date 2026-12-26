@@ -86,7 +86,11 @@ type WailsApp = {
   ClearDownloadHistory(): Promise<void>;
   ListRemoteServers(): Promise<RemoteServer[] | null>;
   SaveRemoteServers(servers: RemoteServer[]): Promise<void>;
-  TestRemoteServer(url: string, token: string): Promise<RemoteTest>;
+  TestRemoteServer(
+    url: string,
+    fallbackUrl: string,
+    token: string
+  ): Promise<RemoteTest>;
   DownloadRemote(
     keys: string[],
     server: string,
@@ -210,8 +214,8 @@ export const api = {
   listRemoteServers: async () => (await app().ListRemoteServers()) ?? [],
   saveRemoteServers: (servers: RemoteServer[]) =>
     app().SaveRemoteServers(servers),
-  testRemoteServer: (url: string, token: string) =>
-    app().TestRemoteServer(url, token),
+  testRemoteServer: (url: string, fallbackUrl: string, token: string) =>
+    app().TestRemoteServer(url, fallbackUrl, token),
   downloadRemote: (keys: string[], server: string, onExisting: OnExisting = "") =>
     app().DownloadRemote(keys, server, onExisting).then((result) => {
       window.dispatchEvent(new Event("remote-download-started"));

@@ -38,6 +38,7 @@ export interface AppConfig {
   slowDeviceMode: boolean;
   sortDownloads: boolean;
   syncPeer: string;
+  syncFallbackPeer: string;
   tmdbApiKey: string; // TMDB API key (v3 key or v4 read token)
   // Base URL other devices use to reach this machine's library server, e.g.
   // http://192.168.0.155:47822. Blank = auto (first LAN IP + port 47822).
@@ -182,6 +183,7 @@ export interface DownloadProgress {
 export interface RemoteServer {
   name: string;
   url: string;
+  fallbackUrl?: string;
   token: string;
   enabled: boolean;
 }
@@ -193,6 +195,7 @@ export interface RemoteTest {
   name: string;
   version: string;
   platform: string;
+  note?: string;
   error?: string;
 }
 

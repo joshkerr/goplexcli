@@ -84,6 +84,11 @@ type Config struct {
 	// goes straight to this host; when empty, mDNS auto-discovery is used.
 	SyncPeer string `json:"sync_peer,omitempty"`
 
+	// SyncFallbackPeer is an optional alternate sync peer address or URL
+	// (e.g. "https://kaiser-1.ts.net:47820") tried automatically when SyncPeer
+	// (or LAN mDNS discovery) cannot reach a peer.
+	SyncFallbackPeer string `json:"sync_fallback_peer,omitempty"`
+
 	// PathMappings translate Plex on-disk file paths into rclone remote paths
 	// during cache indexing. If empty, a legacy heuristic is used.
 	PathMappings []PathMapping `json:"path_mappings,omitempty"`
@@ -215,6 +220,9 @@ type RemoteServer struct {
 	// URL is the daemon's base URL as printed in its startup banner,
 	// e.g. "http://192.168.1.50:47821".
 	URL string `json:"url"`
+	// FallbackURL is an optional alternate base URL (e.g. Tailscale HTTPS)
+	// tried automatically when URL is unreachable.
+	FallbackURL string `json:"fallback_url,omitempty"`
 	// Token is the daemon's bearer token, also printed in its startup banner.
 	Token string `json:"token"`
 	// Enabled determines whether this server appears in the target picker.
@@ -235,6 +243,11 @@ func (r RemoteServer) Validate() error {
 	}
 	if err := validateServerURL(r.URL); err != nil {
 		return err
+	}
+	if r.FallbackURL != "" {
+		if err := validateServerURL(r.FallbackURL); err != nil {
+			return fmt.Errorf("fallback URL: %w", err)
+		}
 	}
 	return nil
 }

@@ -280,6 +280,7 @@ type ConfigDTO struct {
 	SlowDeviceMode   bool   `json:"slowDeviceMode"`
 	SortDownloads    bool   `json:"sortDownloads"`
 	SyncPeer         string `json:"syncPeer"`
+	SyncFallbackPeer string `json:"syncFallbackPeer"`
 	// Local library settings.
 	TMDBAPIKey   string `json:"tmdbApiKey"`
 	LibraryURL   string `json:"libraryUrl"`
@@ -415,6 +416,7 @@ func (a *App) GetConfig() ConfigDTO {
 		SlowDeviceMode:   cfg.SlowDeviceMode,
 		SortDownloads:    cfg.SortDownloads,
 		SyncPeer:         cfg.SyncPeer,
+		SyncFallbackPeer: cfg.SyncFallbackPeer,
 		TMDBAPIKey:       cfg.TMDBAPIKey,
 		LibraryURL:       cfg.LibraryURL,
 		LibraryName:      cfg.LibraryName,
@@ -441,6 +443,7 @@ func (a *App) SaveConfig(dto ConfigDTO) error {
 	cfg.SlowDeviceMode = dto.SlowDeviceMode
 	cfg.SortDownloads = dto.SortDownloads
 	cfg.SyncPeer = strings.TrimSpace(dto.SyncPeer)
+	cfg.SyncFallbackPeer = strings.TrimSpace(dto.SyncFallbackPeer)
 	cfg.TMDBAPIKey = strings.TrimSpace(dto.TMDBAPIKey)
 	cfg.LibraryURL = strings.TrimSpace(dto.LibraryURL)
 	cfg.LibraryName = strings.TrimSpace(dto.LibraryName)

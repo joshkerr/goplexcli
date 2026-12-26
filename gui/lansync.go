@@ -32,15 +32,27 @@ func (a *App) newSyncServer() *lansync.Server {
 // next explicit sync (or a peer's push) will catch up.
 func (a *App) syncFavoritesAtStartup() {
 	ctx := context.Background()
+	cfg := a.config()
+	primary := strings.TrimSpace(cfg.SyncPeer)
+	fallback := strings.TrimSpace(cfg.SyncFallbackPeer)
+
 	var peers []lansync.Peer
-	if peer := strings.TrimSpace(a.config().SyncPeer); peer != "" {
-		peers = []lansync.Peer{{Addr: lansync.NormalizePeerAddr(peer)}}
-	} else {
-		discovered, err := lansync.Discover(ctx, a.lan.Instance())
-		if err != nil {
-			return
-		}
+	if primary != "" {
+		peers = append(peers, lansync.Peer{Addr: lansync.NormalizePeerAddr(primary)})
+	} else if discovered, err := lansync.Discover(ctx, a.lan.Instance()); err == nil {
 		peers = discovered
+	}
+	if fallback != "" {
+		fbAddr := lansync.NormalizePeerAddr(fallback)
+		if len(peers) == 0 || (len(peers) == 1 && peers[0].Addr != fbAddr) {
+			// If a primary peer was configured (or LAN discovery found nothing),
+			// include the fallback peer if none of the primary peers answered.
+			if len(peers) == 0 {
+				peers = []lansync.Peer{{Addr: fbAddr}}
+			} else if _, err := lansync.FetchMeta(ctx, peers[0]); err != nil {
+				peers = []lansync.Peer{{Addr: fbAddr}}
+			}
+		}
 	}
 	if lansync.SyncFavoritesWith(ctx, a.fav, peers, nil) {
 		a.emitFavoritesChanged()
@@ -69,10 +81,18 @@ func (a *App) SyncFromLAN() error {
 
 	var res lansync.Result
 	var err error
-	if peer := strings.TrimSpace(a.config().SyncPeer); peer != "" {
-		res, err = lansync.SyncFromPeer(context.Background(), lansync.NormalizePeerAddr(peer), local, a.fav, a.emitSyncProgress)
-	} else {
+	cfg := a.config()
+	peer := strings.TrimSpace(cfg.SyncPeer)
+	fallback := strings.TrimSpace(cfg.SyncFallbackPeer)
+	switch {
+	case peer != "":
+		res, err = lansync.SyncFromPeerWithFallback(context.Background(), peer, fallback, local, a.fav, a.emitSyncProgress)
+	default:
 		res, err = lansync.SyncFromLAN(context.Background(), a.lan.Instance(), local, a.fav, a.emitSyncProgress)
+		if err != nil && fallback != "" {
+			a.emitSyncProgress("No LAN peer found, trying fallback…")
+			res, err = lansync.SyncFromPeer(context.Background(), lansync.NormalizePeerAddr(fallback), local, a.fav, a.emitSyncProgress)
+		}
 	}
 	// Favorites merge before the cache transfer, so honor the flag even when
 	// the cache part failed.

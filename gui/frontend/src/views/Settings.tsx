@@ -50,6 +50,7 @@ export function Settings({
     slowDeviceMode: false,
     sortDownloads: false,
     syncPeer: "",
+    syncFallbackPeer: "",
     tmdbApiKey: "",
     libraryUrl: "",
     libraryName: "",
@@ -131,11 +132,18 @@ export function Settings({
     const s = servers[i];
     setTestResults((prev) => ({ ...prev, [i]: "Testing…" }));
     try {
-      const r = await api.testRemoteServer(s.url.trim(), s.token.trim());
+      const r = await api.testRemoteServer(
+        s.url.trim(),
+        (s.fallbackUrl ?? "").trim(),
+        s.token.trim()
+      );
       let msg: string;
       if (!r.online) msg = `Offline — ${r.error}`;
       else if (r.error) msg = `Reachable, but the token was rejected — ${r.error}`;
-      else msg = `Online — ${r.name} (goplexcli v${r.version}, ${r.platform})`;
+      else {
+        const note = r.note ? ` · ${r.note}` : "";
+        msg = `Online — ${r.name} (goplexcli v${r.version}, ${r.platform}${note})`;
+      }
       setTestResults((prev) => ({ ...prev, [i]: msg }));
     } catch (e: any) {
       setTestResults((prev) => ({ ...prev, [i]: String(e?.message ?? e) }));
@@ -408,6 +416,12 @@ export function Settings({
           "e.g. ghost-2.local",
           "Hostname or IP of another computer running GoplexCLI to pull the cache from with “Sync from LAN”. Leave blank to auto-discover."
         )}
+        {field(
+          "Sync fallback URL (Tailscale / remote)",
+          "syncFallbackPeer",
+          "e.g. https://kaiser-1.ts.net:47820",
+          "Optional alternate sync peer URL or host[:port] tried automatically when the LAN sync peer is unreachable."
+        )}
         <div>
           <label className="mb-1.5 block text-xs font-medium text-white/50">
             TMDB API key
@@ -538,6 +552,12 @@ export function Settings({
               />
             </div>
             <input
+              value={s.fallbackUrl ?? ""}
+              onChange={(e) => updateServer(i, { fallbackUrl: e.target.value })}
+              placeholder="Fallback URL (optional, e.g. https://host.ts.net:47821)"
+              className="w-full rounded-lg border border-white/10 bg-ink-900 px-3 py-2 text-sm text-white placeholder-white/30 outline-none focus:border-accent/60"
+            />
+            <input
               value={s.token}
               onChange={(e) => updateServer(i, { token: e.target.value })}
               placeholder="Access token (printed by goplexcli serve)"
@@ -581,7 +601,7 @@ export function Settings({
             onClick={() =>
               setServers((prev) => [
                 ...prev,
-                { name: "", url: "", token: "", enabled: true },
+                { name: "", url: "", fallbackUrl: "", token: "", enabled: true },
               ])
             }
             className="rounded-lg bg-white/10 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/20"

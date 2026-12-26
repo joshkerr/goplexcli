@@ -29,21 +29,68 @@ import (
 // back to the right daemon. Server names are validated to never contain it.
 const remoteIDSep = "!"
 
-// remoteRequestTimeout bounds every call to a remote daemon. The API answers
-// from memory, so anything slower than this is effectively offline.
-const remoteRequestTimeout = 5 * time.Second
+// remoteRequestTimeout bounds every call to a remote daemon. When a fallback
+// URL is configured, the first attempt uses remoteFailoverTimeout (3s) so an
+// unreachable LAN address fails over quickly while still leaving headroom for
+// the fallback attempt.
+const (
+	remoteRequestTimeout  = 8 * time.Second
+	remoteFailoverTimeout = 3 * time.Second
+)
 
 // remoteClient is shared by all remote-daemon requests; per-request deadlines
 // come from contexts so a stuck server can't wedge a poll cycle.
 var remoteClient = &http.Client{}
 
+// remoteActive remembers which base URL (primary or fallback) last responded
+// for a server so poll cycles don't repeatedly stall on an unreachable LAN URL.
+var (
+	remoteActiveMu sync.Mutex
+	remoteActive   = map[string]string{}
+)
+
+func resetRemoteActive() {
+	remoteActiveMu.Lock()
+	clear(remoteActive)
+	remoteActiveMu.Unlock()
+}
+
+func remoteServerKey(rs config.RemoteServer) string {
+	return strings.TrimRight(strings.TrimSpace(rs.URL), "/") + "\x00" + strings.TrimRight(strings.TrimSpace(rs.FallbackURL), "/")
+}
+
+func remoteCandidates(rs config.RemoteServer) []string {
+	primary := strings.TrimRight(strings.TrimSpace(rs.URL), "/")
+	fallback := strings.TrimRight(strings.TrimSpace(rs.FallbackURL), "/")
+	if fallback == "" || fallback == primary {
+		return []string{primary}
+	}
+	remoteActiveMu.Lock()
+	active := remoteActive[remoteServerKey(rs)]
+	remoteActiveMu.Unlock()
+	if active == fallback {
+		return []string{fallback, primary}
+	}
+	return []string{primary, fallback}
+}
+
+func setRemoteActive(rs config.RemoteServer, baseURL string) {
+	if strings.TrimSpace(rs.FallbackURL) == "" {
+		return
+	}
+	remoteActiveMu.Lock()
+	remoteActive[remoteServerKey(rs)] = baseURL
+	remoteActiveMu.Unlock()
+}
+
 // RemoteServerDTO is a registered remote download server, as edited in the
 // Settings view.
 type RemoteServerDTO struct {
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Token   string `json:"token"`
-	Enabled bool   `json:"enabled"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	FallbackURL string `json:"fallbackUrl,omitempty"`
+	Token       string `json:"token"`
+	Enabled     bool   `json:"enabled"`
 }
 
 // RemoteTestDTO is the result of probing a remote server from the Settings
@@ -54,6 +101,7 @@ type RemoteTestDTO struct {
 	Name     string `json:"name"`
 	Version  string `json:"version"`
 	Platform string `json:"platform"`
+	Note     string `json:"note,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
@@ -64,7 +112,13 @@ func (a *App) ListRemoteServers() []RemoteServerDTO {
 	cfg := a.config()
 	out := make([]RemoteServerDTO, 0, len(cfg.RemoteServers))
 	for _, r := range cfg.RemoteServers {
-		out = append(out, RemoteServerDTO{Name: r.Name, URL: r.URL, Token: r.Token, Enabled: r.Enabled})
+		out = append(out, RemoteServerDTO{
+			Name:        r.Name,
+			URL:         r.URL,
+			FallbackURL: r.FallbackURL,
+			Token:       r.Token,
+			Enabled:     r.Enabled,
+		})
 	}
 	return out
 }
@@ -78,10 +132,11 @@ func (a *App) SaveRemoteServers(servers []RemoteServerDTO) error {
 	list := make([]config.RemoteServer, 0, len(servers))
 	for _, s := range servers {
 		r := config.RemoteServer{
-			Name:    strings.ReplaceAll(strings.TrimSpace(s.Name), remoteIDSep, ""),
-			URL:     strings.TrimSpace(s.URL),
-			Token:   strings.TrimSpace(s.Token),
-			Enabled: s.Enabled,
+			Name:        strings.ReplaceAll(strings.TrimSpace(s.Name), remoteIDSep, ""),
+			URL:         strings.TrimSpace(s.URL),
+			FallbackURL: strings.TrimSpace(s.FallbackURL),
+			Token:       strings.TrimSpace(s.Token),
+			Enabled:     s.Enabled,
 		}
 		if r.Name == "" {
 			r.Name = hostOfURL(r.URL)
@@ -100,6 +155,7 @@ func (a *App) SaveRemoteServers(servers []RemoteServerDTO) error {
 	if err := cfg.Save(); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
+	resetRemoteActive()
 	a.reloadConfig()
 	return nil
 }
@@ -119,11 +175,8 @@ func hostOfURL(rawURL string) string {
 	return rest
 }
 
-// TestRemoteServer probes a daemon: ping (no auth) to check reachability, then
-// an authenticated list to check the token. A reachable daemon with a bad
-// token reports the auth error rather than "offline" — more actionable.
-func (a *App) TestRemoteServer(url, token string) RemoteTestDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), remoteRequestTimeout)
+func probeSingleRemoteURL(url, token string) RemoteTestDTO {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var ping dlserver.PingResponse
@@ -136,6 +189,52 @@ func (a *App) TestRemoteServer(url, token string) RemoteTestDTO {
 		out.Error = err.Error()
 	}
 	return out
+}
+
+// TestRemoteServer probes a daemon's primary URL (and optional fallback URL
+// concurrently): ping (no auth) to check reachability, then an authenticated
+// list to check the token. A reachable daemon with a bad token reports the
+// auth error rather than "offline" — more actionable.
+func (a *App) TestRemoteServer(url, fallbackURL, token string) RemoteTestDTO {
+	url = strings.TrimSpace(url)
+	fallbackURL = strings.TrimSpace(fallbackURL)
+	token = strings.TrimSpace(token)
+	if fallbackURL == "" {
+		return probeSingleRemoteURL(url, token)
+	}
+
+	var primary, fallback RemoteTestDTO
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		primary = probeSingleRemoteURL(url, token)
+	}()
+	go func() {
+		defer wg.Done()
+		fallback = probeSingleRemoteURL(fallbackURL, token)
+	}()
+	wg.Wait()
+
+	primaryOK := primary.Online && primary.Error == ""
+	fallbackOK := fallback.Online && fallback.Error == ""
+	switch {
+	case primaryOK && fallbackOK:
+		primary.Note = "primary + fallback"
+		return primary
+	case primaryOK:
+		primary.Note = "primary ok; fallback unreachable"
+		return primary
+	case fallbackOK:
+		fallback.Note = "via fallback"
+		return fallback
+	case primary.Online:
+		return primary
+	case fallback.Online:
+		return fallback
+	default:
+		return primary
+	}
 }
 
 // ---- Bound methods: sending downloads ----
@@ -193,7 +292,7 @@ func (a *App) DownloadRemote(keys []string, serverName string, onExisting string
 	ctx, cancel := context.WithTimeout(context.Background(), remoteRequestTimeout)
 	defer cancel()
 	var res dlserver.SubmitResult
-	if err := remotePost(ctx, rs.URL, "/api/v1/downloads", rs.Token, reqs, &res); err != nil {
+	if err := remotePostServer(ctx, rs, "/api/v1/downloads", reqs, &res); err != nil {
 		return fmt.Errorf("failed to send to %s: %w", rs.Name, err)
 	}
 	return nil
@@ -232,7 +331,7 @@ func (a *App) ListRemoteDownloads() []DownloadProgress {
 		go func(rs config.RemoteServer) {
 			defer wg.Done()
 			var jobs []dlengine.Progress
-			if err := remoteGet(ctx, rs.URL, "/api/v1/downloads", rs.Token, &jobs); err != nil {
+			if err := remoteGetServer(ctx, rs, "/api/v1/downloads", &jobs); err != nil {
 				return
 			}
 			for i := range jobs {
@@ -271,7 +370,7 @@ func (a *App) CancelRemoteDownload(id string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteRequestTimeout)
 	defer cancel()
-	return remotePost(ctx, rs.URL, "/api/v1/downloads/"+jobID+"/cancel", rs.Token, nil, nil)
+	return remotePostServer(ctx, rs, "/api/v1/downloads/"+jobID+"/cancel", nil, nil)
 }
 
 // ClearRemoteDownloadHistory removes finished entries on every enabled remote
@@ -284,7 +383,7 @@ func (a *App) ClearRemoteDownloadHistory() error {
 		wg.Add(1)
 		go func(rs config.RemoteServer) {
 			defer wg.Done()
-			_ = remotePost(ctx, rs.URL, "/api/v1/downloads/clear-finished", rs.Token, nil, nil)
+			_ = remotePostServer(ctx, rs, "/api/v1/downloads/clear-finished", nil, nil)
 		}(rs)
 	}
 	wg.Wait()
@@ -292,6 +391,84 @@ func (a *App) ClearRemoteDownloadHistory() error {
 }
 
 // ---- HTTP helpers ----
+
+// remoteHTTPError represents an HTTP >= 400 response returned by a reachable
+// daemon; failover never retries these (e.g. bad token or validation error).
+type remoteHTTPError struct {
+	msg string
+}
+
+func (e remoteHTTPError) Error() string { return e.msg }
+
+func remoteGetServer(ctx context.Context, rs config.RemoteServer, path string, into any) error {
+	return remoteCallServer(ctx, rs, http.MethodGet, path, nil, into)
+}
+
+func remotePostServer(ctx context.Context, rs config.RemoteServer, path string, body, into any) error {
+	return remoteCallServer(ctx, rs, http.MethodPost, path, body, into)
+}
+
+func remoteCallServer(ctx context.Context, rs config.RemoteServer, method, path string, body, into any) error {
+	var payload []byte
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		payload = data
+	}
+
+	candidates := remoteCandidates(rs)
+	var lastErr error
+	for i, baseURL := range candidates {
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if i == 0 && len(candidates) > 1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, remoteFailoverTimeout)
+		}
+
+		var rdr io.Reader
+		if payload != nil {
+			rdr = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(attemptCtx, method, baseURL+path, rdr)
+		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
+			return err
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		err = remoteDo(req, rs.Token, into)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			setRemoteActive(rs, baseURL)
+			return nil
+		}
+		var httpErr remoteHTTPError
+		if ok := isRemoteHTTPError(err, &httpErr); ok {
+			setRemoteActive(rs, baseURL)
+			return err
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+func isRemoteHTTPError(err error, target *remoteHTTPError) bool {
+	if e, ok := err.(remoteHTTPError); ok {
+		*target = e
+		return true
+	}
+	return false
+}
 
 func remoteGet(ctx context.Context, baseURL, path, token string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+path, nil)
@@ -335,9 +512,9 @@ func remoteDo(req *http.Request, token string, into any) error {
 			Error string `json:"error"`
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e) == nil && e.Error != "" {
-			return fmt.Errorf("%s", e.Error)
+			return remoteHTTPError{msg: e.Error}
 		}
-		return fmt.Errorf("server returned %s", resp.Status)
+		return remoteHTTPError{msg: fmt.Sprintf("server returned %s", resp.Status)}
 	}
 	if into == nil {
 		return nil
