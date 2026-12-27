@@ -34,8 +34,9 @@ const remoteIDSep = "!"
 // unreachable LAN address fails over quickly while still leaving headroom for
 // the fallback attempt.
 const (
-	remoteRequestTimeout  = 8 * time.Second
-	remoteFailoverTimeout = 3 * time.Second
+	remoteRequestTimeout     = 8 * time.Second
+	remoteFailoverTimeout    = 3 * time.Second
+	remoteHappyEyeballsDelay = 250 * time.Millisecond
 )
 
 // remoteClient is shared by all remote-daemon requests; per-request deadlines
@@ -419,6 +420,12 @@ func remoteCallServer(ctx context.Context, rs config.RemoteServer, method, path 
 	}
 
 	candidates := remoteCandidates(rs)
+	// Idempotent GETs with a fallback race via Happy Eyeballs (250ms primary
+	// head-start) so a blackholed LAN IP fails over in ~250ms instead of 3s.
+	if method == http.MethodGet && len(candidates) > 1 {
+		return remoteGetHappyEyeballs(ctx, rs, candidates, path, into)
+	}
+
 	var lastErr error
 	for i, baseURL := range candidates {
 		attemptCtx := ctx
@@ -460,6 +467,109 @@ func remoteCallServer(ctx context.Context, rs config.RemoteServer, method, path 
 		lastErr = err
 	}
 	return lastErr
+}
+
+// remoteGetHappyEyeballs races primary and fallback GET endpoints with a
+// 250ms primary head-start. If primary fails immediately with a transport
+// error, fallback launches immediately without waiting out the head-start.
+func remoteGetHappyEyeballs(ctx context.Context, rs config.RemoteServer, candidates []string, path string, into any) error {
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+
+	type outcome struct {
+		baseURL string
+		body    []byte
+		err     error
+		isHTTP  bool
+	}
+	results := make(chan outcome, len(candidates))
+	primaryFailed := make(chan struct{})
+
+	runAttempt := func(baseURL string) {
+		req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, baseURL+path, nil)
+		if err != nil {
+			results <- outcome{baseURL: baseURL, err: err}
+			return
+		}
+		data, err := remoteDoBytes(req, rs.Token)
+		var httpErr remoteHTTPError
+		isHTTP := isRemoteHTTPError(err, &httpErr)
+		results <- outcome{baseURL: baseURL, body: data, err: err, isHTTP: isHTTP}
+	}
+
+	go func() {
+		req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, candidates[0]+path, nil)
+		if err != nil {
+			close(primaryFailed)
+			results <- outcome{baseURL: candidates[0], err: err}
+			return
+		}
+		data, err := remoteDoBytes(req, rs.Token)
+		var httpErr remoteHTTPError
+		isHTTP := isRemoteHTTPError(err, &httpErr)
+		if err != nil && !isHTTP {
+			close(primaryFailed)
+		}
+		results <- outcome{baseURL: candidates[0], body: data, err: err, isHTTP: isHTTP}
+	}()
+
+	go func() {
+		timer := time.NewTimer(remoteHappyEyeballsDelay)
+		defer timer.Stop()
+		select {
+		case <-raceCtx.Done():
+			results <- outcome{baseURL: candidates[1], err: raceCtx.Err()}
+			return
+		case <-primaryFailed:
+		case <-timer.C:
+		}
+		if raceCtx.Err() != nil {
+			results <- outcome{baseURL: candidates[1], err: raceCtx.Err()}
+			return
+		}
+		runAttempt(candidates[1])
+	}()
+
+	var lastErr error
+	for range candidates {
+		res := <-results
+		if res.err == nil {
+			cancelRace()
+			setRemoteActive(rs, res.baseURL)
+			if into == nil {
+				return nil
+			}
+			return json.Unmarshal(res.body, into)
+		}
+		if res.isHTTP {
+			cancelRace()
+			setRemoteActive(rs, res.baseURL)
+			return res.err
+		}
+		lastErr = res.err
+	}
+	return lastErr
+}
+
+func remoteDoBytes(req *http.Request, token string) ([]byte, error) {
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := remoteClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e) == nil && e.Error != "" {
+			return nil, remoteHTTPError{msg: e.Error}
+		}
+		return nil, remoteHTTPError{msg: fmt.Sprintf("server returned %s", resp.Status)}
+	}
+	return io.ReadAll(resp.Body)
 }
 
 func isRemoteHTTPError(err error, target *remoteHTTPError) bool {

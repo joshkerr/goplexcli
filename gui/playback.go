@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/joshkerr/goplexcli/internal/cache"
+	"github.com/joshkerr/goplexcli/internal/config"
+	"github.com/joshkerr/goplexcli/internal/libserver"
 	"github.com/joshkerr/goplexcli/internal/player"
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/joshkerr/goplexcli/internal/progress"
@@ -51,28 +53,19 @@ func (a *App) Play(keys []string, resume bool) error {
 			"%d of %d items not in cache — playing the rest", len(missing), len(keys)))
 	}
 
-	// Progress reporting uses the first item's server; items from other
-	// servers get their own client for stream-URL generation.
-	client, err := plex.NewWithName(items[0].ServerURL, cfg.TokenForURL(items[0].ServerURL), items[0].ServerName)
-	if err != nil {
-		return fmt.Errorf("failed to create Plex client: %w", err)
-	}
-
+	// Resolve each item's stream URL with automatic failover to any configured
+	// server or local-library fallback URL. Progress reporting uses the first
+	// item's winning client so timeline updates reach the same endpoint.
+	var client *plex.Client
 	var streamURLs []string
 	var subtitles [][]string
-	for _, it := range items {
-		itemClient := client
-		if it.ServerURL != items[0].ServerURL {
-			c2, e := plex.NewWithName(it.ServerURL, cfg.TokenForURL(it.ServerURL), it.ServerName)
-			if e != nil {
-				return fmt.Errorf("failed to create Plex client for %s (server %s): %w",
-					it.FormatMediaTitle(), it.ServerName, e)
-			}
-			itemClient = c2
-		}
-		st, e := itemClient.GetStream(it.Key)
+	for i, it := range items {
+		itemClient, st, e := resolveStreamWithFailover(cfg, it)
 		if e != nil {
 			return fmt.Errorf("failed to get stream URL for %s: %w", it.FormatMediaTitle(), e)
+		}
+		if i == 0 {
+			client = itemClient
 		}
 		streamURLs = append(streamURLs, st.URL)
 		if _, selected := selectedSubtitle(it); selected != "" {
@@ -215,6 +208,92 @@ func (a *App) emitPlaybackStatus(stage string, items []*plex.MediaItem, detail s
 		"count":  len(items),
 		"detail": detail,
 	})
+}
+
+// resolveStreamWithFailover resolves an item's stream URL across its primary
+// server URL and any configured fallback URL (PlexServer.FallbackURL or
+// Config.LibraryFallbackURL) using a 250ms Happy-Eyeballs race so dead LAN
+// addresses fail over immediately.
+func resolveStreamWithFailover(cfg *config.Config, it *plex.MediaItem) (*plex.Client, plex.Stream, error) {
+	isLocal := libserver.IsLocalKey(it.Key)
+	candidates := cfg.CandidateURLsFor(it.ServerURL, it.ServerName, isLocal)
+	if len(candidates) == 0 {
+		return nil, plex.Stream{}, fmt.Errorf("item has no server URL")
+	}
+	tokenFor := func(base string) string {
+		if isLocal && cfg.LibraryToken != "" {
+			return cfg.LibraryToken
+		}
+		return cfg.TokenForURL(base)
+	}
+	if len(candidates) == 1 {
+		c, err := plex.NewWithName(candidates[0], tokenFor(candidates[0]), it.ServerName)
+		if err != nil {
+			return nil, plex.Stream{}, err
+		}
+		st, err := c.GetStream(it.Key)
+		if err != nil {
+			return nil, plex.Stream{}, err
+		}
+		return c, st, nil
+	}
+
+	type result struct {
+		client *plex.Client
+		stream plex.Stream
+		err    error
+	}
+	ch := make(chan result, len(candidates))
+	primaryDone := make(chan struct{})
+	stopFallback := make(chan struct{})
+	defer close(stopFallback)
+
+	attempt := func(base string) result {
+		c, err := plex.NewWithName(base, tokenFor(base), it.ServerName)
+		if err != nil {
+			return result{err: err}
+		}
+		st, err := c.GetStream(it.Key)
+		if err != nil {
+			return result{err: err}
+		}
+		return result{client: c, stream: st}
+	}
+
+	go func() {
+		res := attempt(candidates[0])
+		if res.err != nil {
+			close(primaryDone)
+		}
+		ch <- res
+	}()
+
+	go func() {
+		timer := time.NewTimer(remoteHappyEyeballsDelay)
+		defer timer.Stop()
+		select {
+		case <-stopFallback:
+			return
+		case <-primaryDone:
+		case <-timer.C:
+		}
+		select {
+		case <-stopFallback:
+			return
+		default:
+		}
+		ch <- attempt(candidates[1])
+	}()
+
+	var lastErr error
+	for range candidates {
+		res := <-ch
+		if res.err == nil {
+			return res.client, res.stream, nil
+		}
+		lastErr = res.err
+	}
+	return nil, plex.Stream{}, lastErr
 }
 
 // resolveItems looks up cached items by key, preserving the requested order.

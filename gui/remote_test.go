@@ -125,3 +125,42 @@ func TestTestRemoteServerWithFallback(t *testing.T) {
 		t.Errorf("bad token: got %+v", got)
 	}
 }
+
+func TestRemoteGetHappyEyeballsRacesBlackholedPrimary(t *testing.T) {
+	resetRemoteActive()
+	defer resetRemoteActive()
+
+	release := make(chan struct{})
+	defer close(release)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer primary.Close()
+
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer fallback.Close()
+
+	rs := config.RemoteServer{
+		Name:        "TheVault",
+		URL:         primary.URL,
+		FallbackURL: fallback.URL,
+		Token:       "tok",
+		Enabled:     true,
+	}
+
+	var jobs []dlengine.Progress
+	ctx, cancel := context.WithTimeout(context.Background(), 2*remoteFailoverTimeout)
+	defer cancel()
+	if err := remoteGetServer(ctx, rs, "/api/v1/downloads", &jobs); err != nil {
+		t.Fatalf("remoteGetServer failed: %v", err)
+	}
+	if cands := remoteCandidates(rs); len(cands) != 2 || cands[0] != fallback.URL {
+		t.Fatalf("expected fallback sticky after Happy Eyeballs win, got %v", cands)
+	}
+}

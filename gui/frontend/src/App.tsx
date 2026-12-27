@@ -326,7 +326,7 @@ export default function App() {
       const s = await api.getStatus();
       // Keep the previous Status reference when nothing changed so effects
       // keyed on status don't re-run on every poll.
-      setStatus((prev) => retainEqual(s, statusEqual)(prev));
+      setStatus(retainEqual<Status | null>(s, statusEqual));
       setStartupError("");
       return s;
     } catch (e: any) {

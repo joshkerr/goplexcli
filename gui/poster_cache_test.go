@@ -288,3 +288,36 @@ func TestPosterCacheLoopbackServer(t *testing.T) {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
 }
+
+func TestPosterCacheFallbackURL(t *testing.T) {
+	useTempConfigDir(t)
+	dead := httptest.NewServer(http.NewServeMux())
+	deadURL := dead.URL
+	dead.Close()
+
+	var hits atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("fallback-jpeg"))
+	}))
+	defer fallback.Close()
+
+	cache := newPosterCache(fallback.Client())
+	path := cache.register(posterSource{
+		ServerURL:   deadURL,
+		FallbackURL: fallback.URL,
+		ThumbPath:   "/library/metadata/1/thumb/2",
+		Token:       "tok",
+		Width:       320,
+		Height:      480,
+	})
+	res := httptest.NewRecorder()
+	cache.serve(res, httptest.NewRequest(http.MethodGet, path, nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.Code)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("fallback hits = %d, want 1", hits.Load())
+	}
+}

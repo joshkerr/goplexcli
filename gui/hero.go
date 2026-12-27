@@ -594,51 +594,76 @@ func (a *App) computeHeroEnrichment(key string) HeroEnrichmentDTO {
 
 	// 1. Live Plex metadata (for Plex-backed items): picks up show-level
 	// synopsis/tagline/rating/audienceRating/clearLogo/art/cast even when no
-	// TMDB key is configured or the cache predates those fields.
+	// TMDB key is configured or the cache predates those fields. Tries primary
+	// and configured fallback server URLs so remote sessions succeed quickly.
 	if !libserver.IsLocalKey(item.Key) && item.ServerURL != "" {
-		token := cfg.TokenForURL(item.ServerURL)
-		if client, err := plex.NewWithName(item.ServerURL, token, item.ServerName); err == nil {
-			followGrandparent := kind == "tv"
-			if detail, err := client.GetMetadataDetail(ctx, item.Key, followGrandparent); err == nil && detail != nil {
-				out.Title = detail.Title
-				out.Tagline = detail.Tagline
-				out.Overview = detail.Summary
-				out.Rating = detail.Rating
-				out.AudienceRating = detail.AudienceRating
-				out.Certification = detail.ContentRating
-				if detail.Duration > 0 {
-					out.Runtime = (detail.Duration + 30000) / 60000
-				}
-				out.Year = detail.Year
-				out.Genres = detail.Genres
-				out.Directors = detail.Directors
-				out.Cast = detail.Cast
-				if detail.Studio != "" {
-					out.Networks = []string{detail.Studio}
-				}
-				if detail.ClearLogo != "" {
-					out.LogoURL = a.clearLogoURL(item.ServerURL, detail.ClearLogo)
-				}
-				if detail.Art != "" {
-					base := strings.TrimRight(item.ServerURL, "/")
-					out.BackdropURL = a.posters.register(posterSource{
-						ServerURL: base,
-						ThumbPath: detail.Art,
-						Token:     token,
-						Width:     1280,
-						Height:    720,
-					})
-				}
-				if detail.Thumb != "" && (isShowKey || kind == "movie") {
-					base := strings.TrimRight(item.ServerURL, "/")
-					out.PosterURL = a.posters.register(posterSource{
-						ServerURL: base,
-						ThumbPath: detail.Thumb,
-						Token:     token,
-						Width:     500,
-						Height:    750,
-					})
-				}
+		candidates := cfg.CandidateURLsFor(item.ServerURL, item.ServerName, false)
+		fallbackBase := cfg.FallbackURLFor(item.ServerURL, item.ServerName, false)
+		followGrandparent := kind == "tv"
+		var detail *plex.ItemDetail
+		var activeBase string
+		var activeToken string
+		for i, base := range candidates {
+			token := cfg.TokenForURL(base)
+			client, err := plex.NewWithName(base, token, item.ServerName)
+			if err != nil {
+				continue
+			}
+			attemptCtx := ctx
+			var attemptCancel context.CancelFunc
+			if i == 0 && len(candidates) > 1 {
+				attemptCtx, attemptCancel = context.WithTimeout(ctx, 3*time.Second)
+			}
+			d, err := client.GetMetadataDetail(attemptCtx, item.Key, followGrandparent)
+			if attemptCancel != nil {
+				attemptCancel()
+			}
+			if err == nil && d != nil {
+				detail = d
+				activeBase = base
+				activeToken = token
+				break
+			}
+		}
+		if detail != nil {
+			out.Title = detail.Title
+			out.Tagline = detail.Tagline
+			out.Overview = detail.Summary
+			out.Rating = detail.Rating
+			out.AudienceRating = detail.AudienceRating
+			out.Certification = detail.ContentRating
+			if detail.Duration > 0 {
+				out.Runtime = (detail.Duration + 30000) / 60000
+			}
+			out.Year = detail.Year
+			out.Genres = detail.Genres
+			out.Directors = detail.Directors
+			out.Cast = detail.Cast
+			if detail.Studio != "" {
+				out.Networks = []string{detail.Studio}
+			}
+			if detail.ClearLogo != "" {
+				out.LogoURL = a.clearLogoURL(activeBase, detail.ClearLogo)
+			}
+			if detail.Art != "" {
+				out.BackdropURL = a.posters.register(posterSource{
+					ServerURL:   activeBase,
+					FallbackURL: fallbackBase,
+					ThumbPath:   detail.Art,
+					Token:       activeToken,
+					Width:       1280,
+					Height:      720,
+				})
+			}
+			if detail.Thumb != "" && (isShowKey || kind == "movie") {
+				out.PosterURL = a.posters.register(posterSource{
+					ServerURL:   activeBase,
+					FallbackURL: fallbackBase,
+					ThumbPath:   detail.Thumb,
+					Token:       activeToken,
+					Width:       500,
+					Height:      750,
+				})
 			}
 		}
 	}

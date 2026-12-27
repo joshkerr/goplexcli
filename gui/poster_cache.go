@@ -39,14 +39,18 @@ const (
 	warmConcurrency = 12
 	// Keep initial category previews separate from visible-window requests.
 	warmAllConcurrency = 4
+	// posterPruneCooldown prevents spawning a directory walk over 10k+ cached
+	// poster files on every single poster fetch.
+	posterPruneCooldown = 10 * time.Minute
 )
 
 type posterSource struct {
-	ServerURL string
-	ThumbPath string
-	Token     string
-	Width     int
-	Height    int
+	ServerURL   string
+	FallbackURL string
+	ThumbPath   string
+	Token       string
+	Width       int
+	Height      int
 	// Raw fetches ThumbPath directly (instead of Plex /photo/:/transcode)
 	// so transparent PNG assets such as clearLogo keep their alpha channel.
 	Raw bool
@@ -60,6 +64,8 @@ type posterCache struct {
 	warmSem    chan struct{}
 	warmAllSem chan struct{}
 	warmAllGen atomic.Int64
+	pruning    atomic.Bool
+	lastPruned atomic.Int64
 	server     *http.Server
 	baseURL    string
 
@@ -365,40 +371,59 @@ func tmdbImageFile(thumbPath string) (string, bool) {
 	return "", false
 }
 
-func (p *posterCache) fetch(path string, source posterSource) error {
-	var targetURL string
+func (p *posterCache) candidateFetchURLs(source posterSource) ([]string, error) {
 	if source.Raw {
 		if strings.HasPrefix(source.ThumbPath, "http://") || strings.HasPrefix(source.ThumbPath, "https://") {
 			// External/static URL (e.g. metadata-static.plex.tv): never send
 			// our Plex token to a third-party host.
-			targetURL = source.ThumbPath
-		} else {
-			thumb := source.ThumbPath
-			if !strings.HasPrefix(thumb, "/") {
-				thumb = "/" + thumb
+			return []string{source.ThumbPath}, nil
+		}
+		thumb := source.ThumbPath
+		if !strings.HasPrefix(thumb, "/") {
+			thumb = "/" + thumb
+		}
+		bases := []string{strings.TrimRight(source.ServerURL, "/")}
+		if fb := strings.TrimRight(strings.TrimSpace(source.FallbackURL), "/"); fb != "" && !strings.EqualFold(fb, bases[0]) {
+			bases = append(bases, fb)
+		}
+		urls := make([]string, 0, len(bases))
+		for _, base := range bases {
+			if base == "" {
+				continue
 			}
-			endpoint, err := url.Parse(strings.TrimRight(source.ServerURL, "/") + thumb)
+			endpoint, err := url.Parse(base + thumb)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if source.Token != "" {
 				q := endpoint.Query()
 				q.Set("X-Plex-Token", source.Token)
 				endpoint.RawQuery = q.Encode()
 			}
-			targetURL = endpoint.String()
+			urls = append(urls, endpoint.String())
 		}
-	} else if file, ok := tmdbImageFile(source.ThumbPath); ok {
+		return urls, nil
+	}
+	if file, ok := tmdbImageFile(source.ThumbPath); ok {
 		// Locally indexed items point at a libserver's /local/tmdb/ paths.
 		// Fetch the same image straight from TMDB (the size the libserver
 		// would have picked) instead of going through that server: when the
 		// daemon is unreachable every uncached poster would otherwise hang
 		// until the client timeout. No token is sent to TMDB.
-		targetURL = "https://image.tmdb.org/t/p/" + libserver.SizeFor(source.Width, source.Height) + "/" + file
-	} else {
-		endpoint, err := url.Parse(source.ServerURL + "/photo/:/transcode")
+		return []string{"https://image.tmdb.org/t/p/" + libserver.SizeFor(source.Width, source.Height) + "/" + file}, nil
+	}
+	bases := []string{strings.TrimRight(source.ServerURL, "/")}
+	if fb := strings.TrimRight(strings.TrimSpace(source.FallbackURL), "/"); fb != "" && !strings.EqualFold(fb, bases[0]) {
+		bases = append(bases, fb)
+	}
+	urls := make([]string, 0, len(bases))
+	for _, base := range bases {
+		if base == "" {
+			continue
+		}
+		endpoint, err := url.Parse(base + "/photo/:/transcode")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		q := endpoint.Query()
 		q.Set("width", strconv.Itoa(source.Width))
@@ -408,16 +433,53 @@ func (p *posterCache) fetch(path string, source posterSource) error {
 		q.Set("url", source.ThumbPath)
 		q.Set("X-Plex-Token", source.Token)
 		endpoint.RawQuery = q.Encode()
-		targetURL = endpoint.String()
+		urls = append(urls, endpoint.String())
+	}
+	return urls, nil
+}
+
+func (p *posterCache) fetch(path string, source posterSource) error {
+	targetURLs, err := p.candidateFetchURLs(source)
+	if err != nil {
+		return err
+	}
+	if len(targetURLs) == 0 {
+		return fmt.Errorf("no poster URL available")
 	}
 
-	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
-	if err != nil {
-		return err
+	var resp *http.Response
+	var lastErr error
+	for i, targetURL := range targetURLs {
+		req, reqErr := http.NewRequest(http.MethodGet, targetURL, nil)
+		if reqErr != nil {
+			return reqErr
+		}
+		// Bound primary attempt when a fallback URL exists so dead LAN IPs
+		// fail over quickly instead of waiting the full 20s client timeout.
+		if i == 0 && len(targetURLs) > 1 {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			req = req.WithContext(ctx)
+			r, doErr := p.client.Do(req)
+			if doErr != nil {
+				cancel()
+				lastErr = doErr
+				continue
+			}
+			// Keep cancel paired with body close below via wrapper.
+			resp = r
+			defer cancel()
+			break
+		}
+		r, doErr := p.client.Do(req)
+		if doErr != nil {
+			lastErr = doErr
+			continue
+		}
+		resp = r
+		break
 	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return err
+	if resp == nil {
+		return lastErr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -447,8 +509,25 @@ func (p *posterCache) fetch(path string, source posterSource) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
-	go p.prune()
+	p.maybePrune()
 	return nil
+}
+
+// maybePrune runs prune asynchronously at most once per posterPruneCooldown
+// and never overlaps two concurrent directory walks.
+func (p *posterCache) maybePrune() {
+	now := time.Now().Unix()
+	if last := p.lastPruned.Load(); last > 0 && time.Duration(now-last)*time.Second < posterPruneCooldown {
+		return
+	}
+	if !p.pruning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer p.pruning.Store(false)
+		p.lastPruned.Store(time.Now().Unix())
+		p.prune()
+	}()
 }
 
 func (p *posterCache) prune() {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/joshkerr/goplexcli/internal/cache"
 	"github.com/joshkerr/goplexcli/internal/library"
+	"github.com/joshkerr/goplexcli/internal/libserver"
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/sahilm/fuzzy"
 )
@@ -158,12 +159,14 @@ func (a *App) thumbURL(item *plex.MediaItem, width, height int) string {
 	if base == "" {
 		return ""
 	}
+	cfg := a.config()
 	return a.posters.register(posterSource{
-		ServerURL: strings.TrimRight(base, "/"),
-		ThumbPath: item.Thumb,
-		Token:     a.config().TokenForURL(base),
-		Width:     width,
-		Height:    height,
+		ServerURL:   strings.TrimRight(base, "/"),
+		FallbackURL: cfg.FallbackURLFor(base, item.ServerName, libserver.IsLocalKey(item.Key)),
+		ThumbPath:   item.Thumb,
+		Token:       cfg.TokenForURL(base),
+		Width:       width,
+		Height:      height,
 	})
 }
 
@@ -176,12 +179,14 @@ func (a *App) artURL(item *plex.MediaItem) string {
 		return ""
 	}
 	base := strings.TrimRight(item.ServerURL, "/")
+	cfg := a.config()
 	return a.posters.register(posterSource{
-		ServerURL: base,
-		ThumbPath: item.Art,
-		Token:     a.config().TokenForURL(base),
-		Width:     1280,
-		Height:    720,
+		ServerURL:   base,
+		FallbackURL: cfg.FallbackURLFor(base, item.ServerName, libserver.IsLocalKey(item.Key)),
+		ThumbPath:   item.Art,
+		Token:       cfg.TokenForURL(base),
+		Width:       1280,
+		Height:      720,
 	})
 }
 
@@ -197,12 +202,14 @@ func (a *App) showThumbURL(episode *plex.MediaItem, width, height int) string {
 	if base == "" {
 		return ""
 	}
+	cfg := a.config()
 	return a.posters.register(posterSource{
-		ServerURL: strings.TrimRight(base, "/"),
-		ThumbPath: episode.GrandparentThumb,
-		Token:     a.config().TokenForURL(base),
-		Width:     width,
-		Height:    height,
+		ServerURL:   strings.TrimRight(base, "/"),
+		FallbackURL: cfg.FallbackURLFor(base, episode.ServerName, libserver.IsLocalKey(episode.Key)),
+		ThumbPath:   episode.GrandparentThumb,
+		Token:       cfg.TokenForURL(base),
+		Width:       width,
+		Height:      height,
 	})
 }
 
@@ -223,11 +230,13 @@ func (a *App) clearLogoURL(serverURL, logoPath string) string {
 		return ""
 	}
 	base := strings.TrimRight(serverURL, "/")
+	cfg := a.config()
 	return a.posters.register(posterSource{
-		ServerURL: base,
-		ThumbPath: logoPath,
-		Token:     a.config().TokenForURL(base),
-		Raw:       true,
+		ServerURL:   base,
+		FallbackURL: cfg.FallbackURLFor(base, "", strings.HasPrefix(logoPath, "/local/")),
+		ThumbPath:   logoPath,
+		Token:       cfg.TokenForURL(base),
+		Raw:         true,
 	})
 }
 

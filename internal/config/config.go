@@ -21,6 +21,9 @@ type PlexServer struct {
 	Name string `json:"name"`
 	// URL is the base URL of the Plex server (e.g., "http://192.168.1.100:32400")
 	URL string `json:"url"`
+	// FallbackURL is an optional alternate base URL (e.g., Tailscale HTTPS or
+	// remote plex.direct) tried automatically when URL is unreachable.
+	FallbackURL string `json:"fallback_url,omitempty"`
 	// Token is this server's access token from plex.tv. Shared (non-owner)
 	// accounts cannot use their account token against a server — the server
 	// returns 401 — so the per-server token must be used when present. Empty
@@ -147,6 +150,10 @@ type Config struct {
 	// (including peers that pull it over LAN sync). Defaults to the first
 	// LAN IPv4 address plus the library port.
 	LibraryURL string `json:"library_url,omitempty"`
+	// LibraryFallbackURL is an optional alternate base URL (e.g. Tailscale HTTPS
+	// for port 47822) tried automatically when a local library item's primary
+	// LAN ServerURL is unreachable.
+	LibraryFallbackURL string `json:"library_fallback_url,omitempty"`
 	// LibraryName labels locally indexed items (their ServerName). Defaults to
 	// the hostname.
 	LibraryName string `json:"library_name,omitempty"`
@@ -503,17 +510,60 @@ func (c *Config) TokenForServer(s PlexServer) string {
 }
 
 // TokenForURL returns the token to use for the server at the given URL,
-// matching configured servers while ignoring trailing slashes. It falls back
-// to the account-wide PlexToken when no configured server matches or the
-// matching server has no token of its own.
+// matching configured servers (primary or fallback) while ignoring trailing
+// slashes. It falls back to the account-wide PlexToken when no configured
+// server matches or the matching server has no token of its own.
 func (c *Config) TokenForURL(serverURL string) string {
 	target := strings.TrimRight(serverURL, "/")
 	for _, s := range c.Servers {
-		if strings.TrimRight(s.URL, "/") == target && s.Token != "" {
+		if (strings.TrimRight(s.URL, "/") == target ||
+			(s.FallbackURL != "" && strings.TrimRight(s.FallbackURL, "/") == target)) && s.Token != "" {
 			return s.Token
 		}
 	}
 	return c.PlexToken
+}
+
+// FallbackURLFor returns the configured fallback URL for a Plex server or local
+// library server, or "" when none applies.
+func (c *Config) FallbackURLFor(serverURL, serverName string, isLocal bool) string {
+	target := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if isLocal {
+		fb := strings.TrimRight(strings.TrimSpace(c.LibraryFallbackURL), "/")
+		if fb != "" && !strings.EqualFold(fb, target) {
+			return fb
+		}
+		return ""
+	}
+	for _, s := range c.Servers {
+		primary := strings.TrimRight(strings.TrimSpace(s.URL), "/")
+		fb := strings.TrimRight(strings.TrimSpace(s.FallbackURL), "/")
+		if fb == "" {
+			continue
+		}
+		if (target != "" && strings.EqualFold(primary, target)) ||
+			(serverName != "" && strings.EqualFold(s.Name, serverName)) {
+			if !strings.EqualFold(fb, target) {
+				return fb
+			}
+		}
+	}
+	return ""
+}
+
+// CandidateURLsFor returns the ordered, deduplicated list of base URLs
+// (primary followed by configured fallback, if any) for an item's server.
+func (c *Config) CandidateURLsFor(serverURL, serverName string, isLocal bool) []string {
+	primary := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	fb := c.FallbackURLFor(primary, serverName, isLocal)
+	var out []string
+	if primary != "" {
+		out = append(out, primary)
+	}
+	if fb != "" && !strings.EqualFold(fb, primary) {
+		out = append(out, fb)
+	}
+	return out
 }
 
 // HasPlex reports whether any Plex server is configured for indexing
@@ -656,6 +706,17 @@ func (c *Config) Validate() error {
 		}
 		if err := validateServerURL(server.URL); err != nil {
 			return fmt.Errorf("server[%d] (%s): %w", i, server.Name, err)
+		}
+		if server.FallbackURL != "" {
+			if err := validateServerURL(server.FallbackURL); err != nil {
+				return fmt.Errorf("server[%d] (%s) fallback URL: %w", i, server.Name, err)
+			}
+		}
+	}
+
+	if c.LibraryFallbackURL != "" {
+		if err := validateServerURL(c.LibraryFallbackURL); err != nil {
+			return fmt.Errorf("invalid library_fallback_url: %w", err)
 		}
 	}
 

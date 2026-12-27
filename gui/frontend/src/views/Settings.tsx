@@ -419,7 +419,7 @@ export function Settings({
         {field(
           "Sync fallback URL (Tailscale / remote)",
           "syncFallbackPeer",
-          "e.g. https://kaiser-1.ts.net:47820",
+          "e.g. https://your-server.tailnet.ts.net:47820",
           "Optional alternate sync peer URL or host[:port] tried automatically when the LAN sync peer is unreachable."
         )}
         <div>

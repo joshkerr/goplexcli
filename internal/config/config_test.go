@@ -455,6 +455,41 @@ func TestGetEnabledWebDAVTargets(t *testing.T) {
 	}
 }
 
+func TestServerAndLibraryFallbackURLs(t *testing.T) {
+	cfg := Config{
+		PlexToken:          "acct",
+		LibraryURL:         "http://192.168.1.50:47822",
+		LibraryFallbackURL: "https://media.tailnet.ts.net:47822/",
+		Servers: []PlexServer{
+			{
+				Name:        "Main",
+				URL:         "http://192.168.1.50:32400/",
+				FallbackURL: "https://plex.tailnet.ts.net:32400",
+				Token:       "srv-tok",
+				Enabled:     true,
+			},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() unexpected error: %v", err)
+	}
+	if got := cfg.TokenForURL("https://plex.tailnet.ts.net:32400"); got != "srv-tok" {
+		t.Errorf("TokenForURL(fallback) = %q, want srv-tok", got)
+	}
+	if got := cfg.CandidateURLsFor("http://192.168.1.50:32400", "Main", false); len(got) != 2 || got[1] != "https://plex.tailnet.ts.net:32400" {
+		t.Errorf("CandidateURLsFor(plex) = %v", got)
+	}
+	if got := cfg.CandidateURLsFor("http://192.168.1.50:47822", "TheVault", true); len(got) != 2 || got[1] != "https://media.tailnet.ts.net:47822" {
+		t.Errorf("CandidateURLsFor(local) = %v", got)
+	}
+
+	bad := cfg
+	bad.LibraryFallbackURL = "ftp://invalid"
+	if err := bad.Validate(); err == nil {
+		t.Errorf("expected error for invalid library_fallback_url")
+	}
+}
+
 func TestWebDAVTargetValidate(t *testing.T) {
 	tests := []struct {
 		name    string
