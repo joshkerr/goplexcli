@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -198,6 +199,66 @@ func TestPosterCacheFailureBackoff(t *testing.T) {
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("Plex requests = %d, want 1 (failure backoff)", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func imageResponse(r *http.Request, body []byte) *http.Response {
+	return &http.Response{Status: "200 OK", StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}
+}
+
+func TestPosterCacheFetchesLocalTMDBThumbsDirectly(t *testing.T) {
+	useTempConfigDir(t)
+	var gotURL string
+	var gotToken string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotURL = r.URL.String()
+		gotToken = r.URL.Query().Get("X-Plex-Token")
+		return imageResponse(r, []byte("fake-jpeg")), nil
+	})}
+	cache := newPosterCache(client)
+	// ServerURL is deliberately unreachable: the fetch must not contact it.
+	path := cache.register(posterSource{ServerURL: "http://192.0.2.1:47822", ThumbPath: "/local/tmdb/w500/abc.jpg", Token: "secret-token", Width: 320, Height: 480})
+	res := httptest.NewRecorder()
+	cache.serve(res, httptest.NewRequest(http.MethodGet, path, nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %q", res.Code, res.Body.String())
+	}
+	if gotURL != "https://image.tmdb.org/t/p/w342/abc.jpg" {
+		t.Errorf("fetch URL = %q, want TMDB w342 (smallest size covering 320x480)", gotURL)
+	}
+	if gotToken != "" {
+		t.Errorf("token sent to TMDB: %q", gotToken)
+	}
+}
+
+func TestPosterCacheRetriesTransportErrors(t *testing.T) {
+	useTempConfigDir(t)
+	attempts := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, fmt.Errorf("connection refused")
+		}
+		return imageResponse(r, []byte("fake-jpeg")), nil
+	})}
+	cache := newPosterCache(client)
+	path := cache.register(posterSource{ServerURL: "http://example.invalid", ThumbPath: "/library/metadata/1/thumb/2", Token: "t", Width: 320, Height: 480})
+	res := httptest.NewRecorder()
+	cache.serve(res, httptest.NewRequest(http.MethodGet, path, nil))
+	if res.Code != http.StatusBadGateway {
+		t.Fatalf("first status = %d, want %d", res.Code, http.StatusBadGateway)
+	}
+	res = httptest.NewRecorder()
+	cache.serve(res, httptest.NewRequest(http.MethodGet, path, nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("second status = %d, want %d (transport errors must not back off)", res.Code, http.StatusOK)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
 	}
 }
 

@@ -390,8 +390,8 @@ func TestSizeFor(t *testing.T) {
 		{2000, 3000, "original"},
 	}
 	for _, c := range cases {
-		if got := sizeFor(c.w, c.h); got != c.want {
-			t.Errorf("sizeFor(%d,%d) = %q, want %q", c.w, c.h, got, c.want)
+		if got := SizeFor(c.w, c.h); got != c.want {
+			t.Errorf("SizeFor(%d,%d) = %q, want %q", c.w, c.h, got, c.want)
 		}
 	}
 }

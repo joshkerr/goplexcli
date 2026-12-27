@@ -52,10 +52,10 @@ func validImageSize(size string) bool {
 	return false
 }
 
-// sizeFor picks the smallest TMDB size whose width covers a poster box of
+// SizeFor picks the smallest TMDB size whose width covers a poster box of
 // width x height (posters are 2:3, so height/1.5 is the implied width).
 // The minimum is w92; anything wider than the table gets "original".
-func sizeFor(width, height int) string {
+func SizeFor(width, height int) string {
 	target := width
 	if h := int(math.Ceil(float64(height) / 1.5)); h > target {
 		target = h

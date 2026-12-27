@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/joshkerr/goplexcli/internal/config"
+	"github.com/joshkerr/goplexcli/internal/libserver"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -221,7 +223,14 @@ func (p *posterCache) ensureCached(id string) (string, error) {
 			return nil, fmt.Errorf("poster fetch failed recently")
 		}
 		if err := p.fetch(path, source); err != nil {
-			p.recordFailure(id)
+			// Back off only on definitive HTTP responses (e.g. a poster the
+			// server rejects). Transport failures — a daemon that's briefly
+			// unreachable — must retry on the next serve, not be hidden
+			// for posterFailTTL.
+			var httpErr posterHTTPError
+			if errors.As(err, &httpErr) {
+				p.recordFailure(id)
+			}
 			return nil, err
 		}
 		return nil, nil
@@ -330,6 +339,32 @@ func (p *posterCache) cachedPath(id string) (string, error) {
 	return filepath.Join(dir, id+".img"), nil
 }
 
+// posterHTTPError marks a failure where the upstream actually answered (a
+// non-200 status or a non-image body). Only these are subject to the failure
+// backoff; transport errors are retried immediately.
+type posterHTTPError struct{ msg string }
+
+func (e posterHTTPError) Error() string { return e.msg }
+
+// tmdbImageFile extracts the bare filename from a libserver "/local/tmdb/
+// <size>/<file>" thumb path, reporting false for anything else (Plex metadata
+// thumbs, external URLs, path tricks).
+func tmdbImageFile(thumbPath string) (string, bool) {
+	rest, ok := strings.CutPrefix(thumbPath, libserver.ImagePrefix)
+	if !ok {
+		return "", false
+	}
+	_, file, found := strings.Cut(rest, "/")
+	if !found || file == "" || strings.Contains(file, "/") || strings.Contains(file, "..") {
+		return "", false
+	}
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		return file, true
+	}
+	return "", false
+}
+
 func (p *posterCache) fetch(path string, source posterSource) error {
 	var targetURL string
 	if source.Raw {
@@ -353,6 +388,13 @@ func (p *posterCache) fetch(path string, source posterSource) error {
 			}
 			targetURL = endpoint.String()
 		}
+	} else if file, ok := tmdbImageFile(source.ThumbPath); ok {
+		// Locally indexed items point at a libserver's /local/tmdb/ paths.
+		// Fetch the same image straight from TMDB (the size the libserver
+		// would have picked) instead of going through that server: when the
+		// daemon is unreachable every uncached poster would otherwise hang
+		// until the client timeout. No token is sent to TMDB.
+		targetURL = "https://image.tmdb.org/t/p/" + libserver.SizeFor(source.Width, source.Height) + "/" + file
 	} else {
 		endpoint, err := url.Parse(source.ServerURL + "/photo/:/transcode")
 		if err != nil {
@@ -379,10 +421,10 @@ func (p *posterCache) fetch(path string, source posterSource) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Plex poster request returned %s", resp.Status)
+		return posterHTTPError{fmt.Sprintf("poster request returned %s", resp.Status)}
 	}
 	if contentType := resp.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "image/") {
-		return fmt.Errorf("Plex poster response is not an image")
+		return posterHTTPError{"poster response is not an image"}
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".poster-*")

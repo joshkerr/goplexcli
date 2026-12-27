@@ -382,7 +382,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	width, _ := strconv.Atoi(q.Get("width"))
 	height, _ := strconv.Atoi(q.Get("height"))
-	s.images.serve(w, r, sizeFor(width, height), file)
+	s.images.serve(w, r, SizeFor(width, height), file)
 }
 
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
