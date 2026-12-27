@@ -845,6 +845,15 @@ Add feature for sorting media by rating
   full-size Plex artwork to poster cards.
 - `PosterGrid.tsx` prioritizes the visible viewport and performs bounded idle
   prefetching for upcoming rows.
+- Poster fetches that fail are suppressed for 15 minutes in memory
+  (`poster_cache.go` failure backoff), so a poster Plex always rejects is not
+  re-fetched on every serve/warm. `gui/media.go` keys the in-memory media
+  cache by item key and by show once per cache generation, and precomputes
+  sort keys instead of lowercasing inside comparators; `recentlyAddedCards`
+  uses a bounded heap for its 60-card previews.
+- Frontend grid loads reconcile by card key (`lib/reconcile.ts`), preserving
+  unchanged card references so memoized `PosterCard`s skip re-rendering on
+  quiet refreshes; `retainEqual` does the same for status polls.
 - When the poster grid changes columns or row height, preserve the first visible
   item and its offset within the row. Keep browser scroll anchoring disabled on
   its scroll container so it does not fight the virtualized spacer adjustments.

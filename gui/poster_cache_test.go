@@ -178,6 +178,29 @@ func TestPosterCacheRejectsNonImages(t *testing.T) {
 	}
 }
 
+func TestPosterCacheFailureBackoff(t *testing.T) {
+	useTempConfigDir(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	cache := newPosterCache(server.Client())
+	path := cache.register(posterSource{ServerURL: server.URL, ThumbPath: "/thumb", Width: 320, Height: 480})
+	for range 3 {
+		res := httptest.NewRecorder()
+		cache.serve(res, httptest.NewRequest(http.MethodGet, path, nil))
+		if res.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want %d", res.Code, http.StatusBadGateway)
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("Plex requests = %d, want 1 (failure backoff)", got)
+	}
+}
+
 func TestPosterCacheLoopbackServer(t *testing.T) {
 	useTempConfigDir(t)
 	plexServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

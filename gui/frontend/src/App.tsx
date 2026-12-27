@@ -28,6 +28,7 @@ import { Setup } from "./views/Setup";
 import { Settings } from "./views/Settings";
 import Select from "./components/Select";
 import { FilterMenu } from "./components/FilterMenu";
+import { reconcileCards, retainEqual, statusEqual } from "./lib/reconcile";
 import type { LibraryOp, SyncCardState } from "./components/SyncCard";
 
 // The content header's title for each grid.
@@ -322,7 +323,9 @@ export default function App() {
   const refreshStatus = useCallback(async () => {
     try {
       const s = await api.getStatus();
-      setStatus(s);
+      // Keep the previous Status reference when nothing changed so effects
+      // keyed on status don't re-run on every poll.
+      setStatus((prev) => retainEqual(s, statusEqual)(prev));
       setStartupError("");
       return s;
     } catch (e: any) {
@@ -551,7 +554,9 @@ export default function App() {
       try {
         const { sortField, desc } = sortPrefFor(cat);
         const data = await api.listCategory(cat, { ...filters, sortField, desc, hideForeign });
-        if (load === gridLoad.current) setItems(data);
+        // Preserve card references for unchanged items so memoized cards
+        // skip re-rendering on quiet refreshes.
+        if (load === gridLoad.current) setItems((prev) => reconcileCards(prev, data));
       } catch (e: any) {
         if (load !== gridLoad.current) return;
         toast(String(e?.message ?? e), "error");

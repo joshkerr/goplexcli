@@ -60,6 +60,12 @@ type posterCache struct {
 	warmAllGen atomic.Int64
 	server     *http.Server
 	baseURL    string
+
+	// failures records when a Plex transcode fetch for a poster id failed.
+	// Without it, a poster Plex always rejects is re-fetched on every serve
+	// and warm, monopolizing the warm pool and starving other posters.
+	failMu   sync.Mutex
+	failures map[string]time.Time
 }
 
 func newPosterCache(client *http.Client) *posterCache {
@@ -190,6 +196,9 @@ func (p *posterCache) ensureCached(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if p.recentFailure(id) {
+		return "", fmt.Errorf("poster fetch failed recently")
+	}
 	if info, statErr := os.Stat(path); statErr == nil {
 		if info.Size() > 0 {
 			// Refresh the mtime on hits (throttled to hourly) so prune's
@@ -208,12 +217,43 @@ func (p *posterCache) ensureCached(id string) (string, error) {
 		if info, statErr := os.Stat(path); statErr == nil && info.Size() > 0 {
 			return nil, nil
 		}
-		return nil, p.fetch(path, source)
+		if p.recentFailure(id) {
+			return nil, fmt.Errorf("poster fetch failed recently")
+		}
+		if err := p.fetch(path, source); err != nil {
+			p.recordFailure(id)
+			return nil, err
+		}
+		return nil, nil
 	})
 	if err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// posterFailTTL bounds how long a failed poster fetch suppresses retries.
+// A cache hit clears nothing: the next attempt after the TTL re-tries Plex.
+const posterFailTTL = 15 * time.Minute
+
+func (p *posterCache) recentFailure(id string) bool {
+	p.failMu.Lock()
+	defer p.failMu.Unlock()
+	at, ok := p.failures[id]
+	return ok && time.Since(at) < posterFailTTL
+}
+
+func (p *posterCache) recordFailure(id string) {
+	p.failMu.Lock()
+	defer p.failMu.Unlock()
+	if p.failures == nil {
+		p.failures = make(map[string]time.Time)
+	}
+	// Bound the map: a broken Plex should not grow it without limit.
+	if len(p.failures) > 1024 {
+		p.failures = make(map[string]time.Time)
+	}
+	p.failures[id] = time.Now()
 }
 
 // warm pre-fetches the posters behind the given loopback URLs into the disk

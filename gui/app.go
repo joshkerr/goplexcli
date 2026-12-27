@@ -85,6 +85,14 @@ type App struct {
 	simIdx       *similarIndex
 	simBuiltFrom *cache.Cache
 
+	// idxMu/mediaIdx key the in-memory media cache by item key and by show
+	// (ParentTitle), in cache order. Built lazily once per cache generation
+	// so GetItem / show detail / season lookups are O(1) map hits instead of
+	// linear scans over tens of thousands of items on every drawer open.
+	idxMu        sync.Mutex
+	mediaIdx     *mediaIndex
+	idxBuiltFrom *cache.Cache
+
 	// fav is the favorites store (movie keys and synthetic "show:<title>"
 	// keys), shared with the LAN sync server so peers can read and merge it.
 	fav *favorites.Store

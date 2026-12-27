@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/heap"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,11 +16,11 @@ import (
 // row). For real items Key is the Plex metadata key; for grouped shows it is
 // "show:<title>".
 type MediaDTO struct {
-	Key           string  `json:"key"`
-	Type          string  `json:"type"` // movie | show | episode
-	Title         string  `json:"title"`
-	DisplayTitle  string  `json:"displayTitle"`
-	Year          int     `json:"year"`
+	Key            string  `json:"key"`
+	Type           string  `json:"type"` // movie | show | episode
+	Title          string  `json:"title"`
+	DisplayTitle   string  `json:"displayTitle"`
+	Year           int     `json:"year"`
 	Summary        string  `json:"summary"`
 	Tagline        string  `json:"tagline,omitempty"`
 	Rating         float64 `json:"rating"`
@@ -40,10 +41,10 @@ type MediaDTO struct {
 	ThumbURL       string  `json:"thumbURL"`
 	ArtURL         string  `json:"artURL"`                 // widescreen background art for the detail panel; "" when none
 	ClearLogoURL   string  `json:"clearLogoURL,omitempty"` // transparent title logo when provided by Plex; "" when none
-	Aired         string  `json:"aired"`  // release / original air date ("2021-07-23"); "" when unknown
-	ServerName    string  `json:"serverName"`
-	EpisodeCount  int     `json:"episodeCount"` // for show rows
-	Size          int64   `json:"size"`         // file size in bytes; a show's is its episodes' total; 0 when unknown
+	Aired          string  `json:"aired"`                  // release / original air date ("2021-07-23"); "" when unknown
+	ServerName     string  `json:"serverName"`
+	EpisodeCount   int     `json:"episodeCount"` // for show rows
+	Size           int64   `json:"size"`         // file size in bytes; a show's is its episodes' total; 0 when unknown
 }
 
 // MediaCardDTO is the lightweight shape sent to the poster grid. It omits the
@@ -105,6 +106,38 @@ func (a *App) setMedia(c *cache.Cache) {
 	a.mediaMu.Unlock()
 	a.invalidateHeroCache()
 	a.refreshLibraryServer()
+}
+
+// mediaIndex is a read-only keyed view over one cache.Cache generation.
+// Indices point into c.Media; the index is rebuilt when the cache pointer
+// changes (the same invalidation signal similarIndex uses), so playback
+// mutations to items in place stay visible through it.
+type mediaIndex struct {
+	byKey          map[string]int
+	episodesByShow map[string][]int // cache-order indices of episodes per ParentTitle
+}
+
+func (a *App) mediaIndexFor(c *cache.Cache) *mediaIndex {
+	a.idxMu.Lock()
+	defer a.idxMu.Unlock()
+	if a.mediaIdx != nil && a.idxBuiltFrom == c {
+		return a.mediaIdx
+	}
+	idx := &mediaIndex{byKey: make(map[string]int), episodesByShow: make(map[string][]int)}
+	for i := range c.Media {
+		m := &c.Media[i]
+		if m.Key != "" {
+			if _, dup := idx.byKey[m.Key]; !dup {
+				idx.byKey[m.Key] = i
+			}
+		}
+		if m.Type == "episode" && m.ParentTitle != "" {
+			idx.episodesByShow[m.ParentTitle] = append(idx.episodesByShow[m.ParentTitle], i)
+		}
+	}
+	a.mediaIdx = idx
+	a.idxBuiltFrom = c
+	return idx
 }
 
 // invalidateMedia drops the in-memory copy so the next access reloads from disk.
@@ -383,10 +416,8 @@ func (a *App) GetItem(key string) (MediaDTO, error) {
 		return a.showDTO(c, title)
 	}
 
-	for i := range c.Media {
-		if c.Media[i].Key == key {
-			return a.toDTO(&c.Media[i]), nil
-		}
+	if i, ok := a.mediaIndexFor(c).byKey[key]; ok {
+		return a.toDTO(&c.Media[i]), nil
 	}
 	return MediaDTO{}, fmt.Errorf("item not found")
 }
@@ -396,11 +427,8 @@ func (a *App) GetItem(key string) (MediaDTO, error) {
 func (a *App) showDTO(c *cache.Cache, title string) (MediaDTO, error) {
 	dto := MediaDTO{Key: "show:" + title, Type: "show", Title: title, DisplayTitle: title}
 	found := false
-	for i := range c.Media {
+	for _, i := range a.mediaIndexFor(c).episodesByShow[title] {
 		item := &c.Media[i]
-		if item.Type != "episode" || item.ParentTitle != title {
-			continue
-		}
 		if !found {
 			dto.Year = item.Year
 			dto.Summary = item.Summary
@@ -451,13 +479,19 @@ func sortMovieItems(c *cache.Cache, opts BrowseOptions) []*plex.MediaItem {
 
 // sortMovies orders movie items in place by opts.SortField / opts.Desc. Title
 // is the tiebreaker for every field so equal values keep a stable, readable
-// order.
+// order. Lowercased titles are precomputed once (O(N)) instead of inside the
+// O(N log N) comparator, which re-lowered both titles on every comparison.
 func sortMovies(items []*plex.MediaItem, opts BrowseOptions) {
-	byTitle := func(i, j int) bool {
-		return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
+	type keyed struct {
+		item  *plex.MediaItem
+		lower string
 	}
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
+	keys := make([]keyed, len(items))
+	for i, it := range items {
+		keys[i] = keyed{item: it, lower: strings.ToLower(it.Title)}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i].item, keys[j].item
 		switch opts.SortField {
 		case "year":
 			if a.Year != b.Year {
@@ -476,13 +510,15 @@ func sortMovies(items []*plex.MediaItem, opts BrowseOptions) {
 				return less(a.Duration < b.Duration, a.Duration > b.Duration, opts.Desc)
 			}
 		default: // "title" and unknown fields
-			la, lb := strings.ToLower(a.Title), strings.ToLower(b.Title)
-			if la != lb {
-				return less(la < lb, la > lb, opts.Desc)
+			if keys[i].lower != keys[j].lower {
+				return less(keys[i].lower < keys[j].lower, keys[i].lower > keys[j].lower, opts.Desc)
 			}
 		}
-		return byTitle(i, j)
+		return keys[i].lower < keys[j].lower
 	})
+	for i, k := range keys {
+		items[i] = k.item
+	}
 }
 
 // sortShowCards orders show cards in place by opts.SortField / opts.Desc.
@@ -498,21 +534,28 @@ func sortShowCards(cards []MediaCardDTO, opts BrowseOptions) {
 				cards[i], cards[j] = cards[j], cards[i]
 			}
 		}
-	case "year":
-		sort.SliceStable(cards, func(i, j int) bool {
-			if cards[i].Year != cards[j].Year {
-				return less(cards[i].Year < cards[j].Year, cards[i].Year > cards[j].Year, opts.Desc)
+	default: // "title", "year", and fields shows don't carry (rating, duration)
+		// Precompute lowercased titles once; the comparator only reads them.
+		type keyed struct {
+			card  MediaCardDTO
+			lower string
+		}
+		keys := make([]keyed, len(cards))
+		for i, c := range cards {
+			keys[i] = keyed{card: c, lower: strings.ToLower(c.Title)}
+		}
+		sort.SliceStable(keys, func(i, j int) bool {
+			if opts.SortField == "year" && keys[i].card.Year != keys[j].card.Year {
+				return less(keys[i].card.Year < keys[j].card.Year, keys[i].card.Year > keys[j].card.Year, opts.Desc)
 			}
-			return strings.ToLower(cards[i].Title) < strings.ToLower(cards[j].Title)
-		})
-	default: // "title" and fields shows don't carry (rating, duration)
-		sort.SliceStable(cards, func(i, j int) bool {
-			la, lb := strings.ToLower(cards[i].Title), strings.ToLower(cards[j].Title)
-			if la != lb {
-				return less(la < lb, la > lb, opts.Desc)
+			if keys[i].lower != keys[j].lower {
+				return less(keys[i].lower < keys[j].lower, keys[i].lower > keys[j].lower, opts.Desc)
 			}
 			return false
 		})
+		for i, k := range keys {
+			cards[i] = k.card
+		}
 	}
 }
 
@@ -574,18 +617,65 @@ func (a *App) MovieGenres() []string {
 	return genres
 }
 
-// recentlyAddedCards returns the newest items of a given type, newest first.
-func recentlyAddedCards(a *App, c *cache.Cache, mediaType string, limit int) []MediaCardDTO {
-	var items []*plex.MediaItem
+// newestItems returns up to limit items of mediaType matching keep (nil keeps
+// all), newest first, using a bounded heap so a 20k-item library costs
+// O(N log limit) instead of a full sort for a 60-card preview. A limit <= 0
+// returns every matching item, newest first.
+func newestItems(c *cache.Cache, mediaType string, limit int, keep func(*plex.MediaItem) bool) []*plex.MediaItem {
+	if limit <= 0 {
+		var items []*plex.MediaItem
+		for i := range c.Media {
+			if c.Media[i].Type == mediaType && (keep == nil || keep(&c.Media[i])) {
+				items = append(items, &c.Media[i])
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].AddedAt > items[j].AddedAt })
+		return items
+	}
+	h := &addedAtHeap{}
+	heap.Init(h)
 	for i := range c.Media {
-		if c.Media[i].Type == mediaType {
-			items = append(items, &c.Media[i])
+		m := &c.Media[i]
+		if m.Type != mediaType || (keep != nil && !keep(m)) {
+			continue
+		}
+		if h.Len() < limit {
+			heap.Push(h, m)
+		} else if m.AddedAt > (*h)[0].AddedAt {
+			heap.Pop(h)
+			heap.Push(h, m)
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].AddedAt > items[j].AddedAt })
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
+	items := make([]*plex.MediaItem, 0, h.Len())
+	for h.Len() > 0 {
+		items = append(items, heap.Pop(h).(*plex.MediaItem))
 	}
+	// Pop yields oldest-first; reverse to newest-first.
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	return items
+}
+
+// addedAtHeap is a min-heap keyed on AddedAt, so the root is the oldest of the
+// retained candidates and can be evicted when a newer item arrives.
+type addedAtHeap []*plex.MediaItem
+
+func (h addedAtHeap) Len() int           { return len(h) }
+func (h addedAtHeap) Less(i, j int) bool { return h[i].AddedAt < h[j].AddedAt }
+func (h addedAtHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *addedAtHeap) Push(x any)        { *h = append(*h, x.(*plex.MediaItem)) }
+func (h *addedAtHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// recentlyAddedCards returns the newest items of a given type, newest first.
+func recentlyAddedCards(a *App, c *cache.Cache, mediaType string, limit int) []MediaCardDTO {
+	items := newestItems(c, mediaType, limit, nil)
 	out := make([]MediaCardDTO, 0, len(items))
 	for _, it := range items {
 		out = append(out, a.toCard(it))
@@ -598,16 +688,7 @@ func recentlyAddedCards(a *App, c *cache.Cache, mediaType string, limit int) []M
 // recent episodes belong to the show; the card carries the synthetic
 // "show:<title>" key so opening it lands in the show detail view.
 func recentShowCards(a *App, c *cache.Cache, limit int) []MediaCardDTO {
-	var episodes []*plex.MediaItem
-	for i := range c.Media {
-		if c.Media[i].Type == "episode" && c.Media[i].ParentTitle != "" {
-			episodes = append(episodes, &c.Media[i])
-		}
-	}
-	sort.Slice(episodes, func(i, j int) bool { return episodes[i].AddedAt > episodes[j].AddedAt })
-	if limit > 0 && len(episodes) > limit {
-		episodes = episodes[:limit]
-	}
+	episodes := newestItems(c, "episode", limit, func(m *plex.MediaItem) bool { return m.ParentTitle != "" })
 
 	order := []string{}
 	byShow := map[string]*MediaCardDTO{}
@@ -649,11 +730,8 @@ func (a *App) GetSeasons(showTitle string) []SeasonDTO {
 		return []SeasonDTO{}
 	}
 	counts := map[int]int{}
-	for i := range c.Media {
-		item := &c.Media[i]
-		if item.Type == "episode" && item.ParentTitle == showTitle {
-			counts[int(item.ParentIndex)]++
-		}
+	for _, i := range a.mediaIndexFor(c).episodesByShow[showTitle] {
+		counts[int(c.Media[i].ParentIndex)]++
 	}
 	out := make([]SeasonDTO, 0, len(counts))
 	for season, n := range counts {
@@ -672,10 +750,9 @@ func (a *App) GetEpisodes(showTitle string, season int) []MediaDTO {
 		return []MediaDTO{}
 	}
 	var items []*plex.MediaItem
-	for i := range c.Media {
-		item := &c.Media[i]
-		if item.Type == "episode" && item.ParentTitle == showTitle && int(item.ParentIndex) == season {
-			items = append(items, item)
+	for _, i := range a.mediaIndexFor(c).episodesByShow[showTitle] {
+		if int(c.Media[i].ParentIndex) == season {
+			items = append(items, &c.Media[i])
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Index < items[j].Index })
@@ -737,9 +814,18 @@ func (a *App) filterMoviesByField(c *cache.Cache, field, value string) []MediaCa
 			items = append(items, &c.Media[i])
 		}
 	}
-	sort.Slice(items, func(i, j int) bool {
-		return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title)
-	})
+	type keyed struct {
+		item  *plex.MediaItem
+		lower string
+	}
+	keys := make([]keyed, len(items))
+	for i, it := range items {
+		keys[i] = keyed{item: it, lower: strings.ToLower(it.Title)}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].lower < keys[j].lower })
+	for i, k := range keys {
+		items[i] = k.item
+	}
 	if len(items) > searchLimit {
 		items = items[:searchLimit]
 	}
@@ -821,10 +907,11 @@ func (a *App) SearchPeople(query string) []PersonDTO {
 	seen := map[personKey]*PersonDTO{}
 	add := func(role, name string) {
 		name = strings.TrimSpace(name)
-		if name == "" || !strings.Contains(strings.ToLower(name), query) {
+		lower := strings.ToLower(name)
+		if name == "" || !strings.Contains(lower, query) {
 			return
 		}
-		k := personKey{role, strings.ToLower(name)}
+		k := personKey{role, lower}
 		if p := seen[k]; p != nil {
 			p.Count++
 			return
@@ -844,25 +931,33 @@ func (a *App) SearchPeople(query string) []PersonDTO {
 		}
 	}
 
-	out := make([]PersonDTO, 0, len(seen))
+	type keyedPerson struct {
+		person PersonDTO
+		lower  string
+		prefix bool
+	}
+	out := make([]keyedPerson, 0, len(seen))
 	for _, p := range seen {
-		out = append(out, *p)
+		lower := strings.ToLower(p.Name)
+		out = append(out, keyedPerson{person: *p, lower: lower, prefix: strings.HasPrefix(lower, query)})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		pi := strings.HasPrefix(strings.ToLower(out[i].Name), query)
-		pj := strings.HasPrefix(strings.ToLower(out[j].Name), query)
-		if pi != pj {
-			return pi
+		if out[i].prefix != out[j].prefix {
+			return out[i].prefix
 		}
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
+		if out[i].person.Count != out[j].person.Count {
+			return out[i].person.Count > out[j].person.Count
 		}
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		return out[i].lower < out[j].lower
 	})
-	if len(out) > searchPeopleLimit {
-		out = out[:searchPeopleLimit]
+	people := make([]PersonDTO, len(out))
+	for i, k := range out {
+		people[i] = k.person
 	}
-	return out
+	if len(people) > searchPeopleLimit {
+		people = people[:searchPeopleLimit]
+	}
+	return people
 }
 
 // nonNilCards guarantees a non-nil slice so the frontend always receives a JSON

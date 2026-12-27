@@ -111,11 +111,16 @@ func groupTitles(c *cache.Cache, opts BrowseOptions) []showSummary {
 			}
 		}
 	}
+	// Precompute lowercased titles once instead of inside the comparator.
+	lower := make([]string, len(groups))
+	for i := range groups {
+		lower[i] = strings.ToLower(groups[i].first.ParentTitle)
+	}
 	sort.Slice(groups, func(i, j int) bool {
 		if groups[i].latest != groups[j].latest {
 			return groups[i].latest > groups[j].latest
 		}
-		return strings.ToLower(groups[i].first.ParentTitle) < strings.ToLower(groups[j].first.ParentTitle)
+		return lower[i] < lower[j]
 	})
 	return groups
 }

@@ -111,6 +111,30 @@ func TestRecentlyAdded(t *testing.T) {
 	}
 }
 
+func TestNewestItemsTopK(t *testing.T) {
+	c := &cache.Cache{Media: []plex.MediaItem{
+		{Key: "a", Type: "movie", Title: "A", AddedAt: 10},
+		{Key: "b", Type: "movie", Title: "B", AddedAt: 50},
+		{Key: "c", Type: "movie", Title: "C", AddedAt: 30},
+		{Key: "d", Type: "movie", Title: "D", AddedAt: 40},
+		{Key: "e", Type: "episode", Title: "E", ParentTitle: "", AddedAt: 99},
+		{Key: "f", Type: "episode", Title: "F", ParentTitle: "Show", AddedAt: 20},
+	}}
+	got := newestItems(c, "movie", 2, nil)
+	if len(got) != 2 || got[0].Key != "b" || got[1].Key != "d" {
+		t.Fatalf("newest movies = %v, want [b d]", got)
+	}
+	// The ParentTitle filter applies before the limit: the newest episode
+	// (e) has no show, so the show episode f is retained.
+	got = newestItems(c, "episode", 1, func(m *plex.MediaItem) bool { return m.ParentTitle != "" })
+	if len(got) != 1 || got[0].Key != "f" {
+		t.Fatalf("newest show episodes = %v, want [f]", got)
+	}
+	if got := newestItems(c, "movie", 0, nil); len(got) != 4 {
+		t.Fatalf("unlimited newest = %d items, want 4", len(got))
+	}
+}
+
 func TestSortMovieItems(t *testing.T) {
 	c := &cache.Cache{Media: []plex.MediaItem{
 		{Key: "b", Type: "movie", Title: "Beta", Year: 2001, AddedAt: 100, Rating: 7, Genre: "Action, Comedy", AudioLanguages: "ja"},
