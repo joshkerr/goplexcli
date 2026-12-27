@@ -21,15 +21,15 @@ This document provides comprehensive guidance for AI agents working in the Gople
 
 ## Project Overview
 
-**GoplexCLI** is a Go-based command-line interface for browsing and streaming media from Plex servers. It integrates with external tools (fzf, mpv, rclone, chafa) to provide a rich terminal UI experience.
+**GoplexCLI** is a Go-based CLI, daemon suite, and Wails v2 + React/TypeScript desktop GUI for browsing, streaming, syncing, and downloading media from Plex servers and locally indexed folders. It integrates with external tools (`fzf`, `mpv`, `rclone`, `chafa`) for the terminal UI, and serves companion apps (including `goplexcli-ios`) via LAN/Tailscale sync (`:47820`), remote download daemons (`:47821`), and a local library server (`:47822`).
 
 **Key Technologies:**
 - Go 1.24.0
-- Cobra (CLI framework)
-- Bubble Tea (TUI framework)
-- Lipgloss (terminal styling)
-- PlexGo SDK (Plex API)
-- Custom rclone-golib (rclone integration)
+- Wails v2 + React 18 / TypeScript / Vite (`gui/` & `gui/frontend/`)
+- Cobra (CLI framework), Bubble Tea + Lipgloss (TUI)
+- PlexGo SDK (Plex API) + custom rclone-golib (downloads/transfers)
+- Pure-Go SQLite + FTS5 (`modernc.org/sqlite`) optional library index (`internal/cache/sqlite_index.go`)
+- Happy-Eyeballs LAN↔Tailscale failover for remote daemons, Plex playback, hero metadata, and poster cache
 
 **Platform Support:** macOS, Linux, Windows (AMD64 and ARM64)
 
@@ -60,20 +60,19 @@ same binary, so there is no separate helper to install or distribute.
 ### Testing
 
 ```bash
-# Run all tests
-make test
-
-# Or directly
+# Run all Go tests
+go vet ./...
 go test ./...
 
 # With race detection (not on Windows)
 go test -race ./...
 
-# With coverage
-go test -v -coverprofile=coverage.txt -covermode=atomic ./...
+# Frontend typecheck, unit tests, and production bundle
+cd gui/frontend
+npx tsc --noEmit && npm test && npm run build
 ```
 
-**Note:** Currently no tests exist in the codebase. When adding tests, use standard Go testing patterns.
+Both Go (`go vet ./...`, `go test -race ./...`) and the desktop GUI frontend (`npx tsc --noEmit`, `npm test`, `npm run build`) are gated in `.github/workflows/ci.yml`.
 
 ### Installation
 
@@ -127,37 +126,43 @@ make run
 ```
 goplexcli/
 ├── cmd/
-│   └── goplexcli/           # Main CLI application
-│       └── main.go          # Cobra commands, CLI logic, styling
+│   └── goplexcli/           # Main CLI + `serve` daemon application
+├── gui/                     # Wails v2 desktop GUI backend
+│   ├── app.go               # Wails App struct, lifecycle, config reload
+│   ├── browse.go            # Filtering & indexed show grouping
+│   ├── hero.go              # Hero Showcase slides & Plex/TMDB enrichment
+│   ├── lansync.go           # GUI LAN sync + /favorites + /progress hooks
+│   ├── libraries.go         # Local media folders + debounced cache save
+│   ├── media.go             # Cache memoization, mediaIndex, DTOs, artwork URLs
+│   ├── media_sort.go        # Movie/show sorting & bounded-heap recent queries
+│   ├── media_search.go      # Fuzzy title search, field queries, people search
+│   ├── playback.go          # mpv playback, failover, in-memory progress updates
+│   ├── poster_cache.go      # Loopback poster proxy, fallback URLs, cooldown prune
+│   ├── remote.go            # Remote download daemon client (Happy Eyeballs)
+│   └── frontend/            # React + TypeScript + Vite SPA (with A–Z PosterGrid)
 ├── internal/
-│   ├── cache/               # Media caching system
-│   │   └── cache.go         # JSON-based cache management
-│   ├── config/              # Configuration management
-│   │   └── config.go        # Platform-specific paths, validation
-│   ├── download/            # Download functionality
-│   │   └── download.go      # rclone integration with TUI progress
-│   ├── lansync/             # LAN cache sync (mDNS advertise + serve/pull)
-│   │   └── lansync.go       # shared by the GUI and `sync serve`/`sync pull`
-│   ├── player/              # Media playback
-│   │   └── player.go        # MPV player wrapper
+│   ├── artwork/             # Cover-art embedding (Apple TV / TMDB / Netflix)
+│   ├── cache/               # media.json cache + optional SQLite/FTS5 sidecar index
+│   ├── config/              # Platform paths, PlexServer/RemoteServer/Library fallbacks
+│   ├── dlengine/            # rclone download engine & job tracking
+│   ├── dlserver/            # `goplexcli serve` HTTP daemon (:47821)
+│   ├── favorites/           # LWW-merged favorites store
+│   ├── lansync/             # :47820 sync server (ETag/304, .gz cache, /cache/delta, /favorites, /progress)
+│   ├── library/             # Local media folder indexer + Continue Watching
+│   ├── libserver/           # Local library streaming/poster/timeline server (:47822)
+│   ├── player/              # mpv wrapper & multi-monitor placement
 │   ├── plex/                # Plex API client
-│   │   └── client.go        # PlexGo SDK wrapper + custom HTTP
-│   ├── preview/             # fzf preview-pane renderer
-│   │   └── preview.go       # Invoked by the __preview subcommand
-│   └── ui/                  # User interface
-│       └── fzf.go           # fzf integration + Bubble Tea browser
+│   ├── preview/             # fzf preview-pane renderer (`__preview` subcommand)
+│   ├── progress/            # mpv IPC progress tracker
+│   ├── subtitles/           # Wyzie / OpenSubtitles lookup
+│   ├── tmdb/                # TMDB metadata & artwork client
+│   └── ui/                  # fzf + Bubble Tea browser
 ├── .github/workflows/
-│   ├── ci.yml               # Multi-platform CI testing
+│   ├── ci.yml               # Go (test/vet/lint/build) + Frontend (tsc/test/build) CI
 │   └── release.yml          # Automated binary releases
-├── Makefile                 # Build automation
-├── go.mod                   # Go module definition
-├── go.sum                   # Dependency checksums
-├── README.md                # User documentation
-├── PROJECT_SUMMARY.md       # Technical overview
-├── CONTRIBUTING.md          # Contributor guidelines
-├── QUICKSTART.md            # Quick start guide
-├── LICENSE                  # MIT License
-└── .gitignore               # Git ignore rules
+├── Makefile
+├── go.mod / go.sum
+└── README.md
 ```
 
 ### Single-Binary Architecture
