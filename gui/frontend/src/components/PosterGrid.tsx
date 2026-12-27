@@ -23,6 +23,18 @@ interface Props {
    *  the virtualized poster grid. Its rendered height is measured via
    *  ResizeObserver so virtualization and reflow stay exact. */
   hero?: ReactNode;
+  /** Shows the A–Z jump rail along the trailing edge (enable on title-sorted grids). */
+  showLetterRail?: boolean;
+}
+
+function initialLetter(title: string): string {
+  const folded = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trimStart();
+  if (!folded) return "#";
+  const ch = folded[0].toUpperCase();
+  return ch >= "A" && ch <= "Z" ? ch : "#";
 }
 
 // Layout constants (kept in sync with the Tailwind classes below).
@@ -50,6 +62,7 @@ const prefetchedPosters = new Set<string>();
 export const PosterGrid = memo(function PosterGrid({
   items: all, loading, emptyMessage, onSelect, favorites, onToggleFavorite,
   preference, onWidth, positions, category, inset, scrollRequest, hero,
+  showLetterRail = false,
 }: Props) {
   const hasHero = !!hero && all.length > 0;
   // Continue Watching places the #1 item front-and-center in the Hero Showcase;
@@ -224,7 +237,57 @@ export const PosterGrid = memo(function PosterGrid({
     const cardH = (el.children[0] as HTMLElement).offsetHeight;
     const stride = cardH + GAP_Y;
     setMeasuredRowH((prev) => (Math.abs(prev - stride) > 0.5 ? stride : prev));
-  });
+  }, [scrollEl, dims.width, cols, visible.length, loading, all.length]);
+
+  // Precompute A–Z letter buckets once per items change when the rail is active.
+  const letterIndex = useMemo(() => {
+    if (!showLetterRail || loading || items.length < 20) {
+      return { letters: [] as string[], firstByLetter: new Map<string, number>() };
+    }
+    const letters: string[] = [];
+    const firstByLetter = new Map<string, number>();
+    for (let i = 0; i < items.length; i++) {
+      const ch = initialLetter(items[i].title);
+      if (!firstByLetter.has(ch)) {
+        firstByLetter.set(ch, i);
+        letters.push(ch);
+      }
+    }
+    return { letters, firstByLetter };
+  }, [showLetterRail, loading, items]);
+
+  const [activeLetter, setActiveLetter] = useState<string | null>(null);
+  const railDraggingRef = useRef(false);
+  const letterTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (letterTimerRef.current != null) window.clearTimeout(letterTimerRef.current);
+    },
+    []
+  );
+
+  const jumpToLetter = (letter: string, holdPill = false) => {
+    const idx = letterIndex.firstByLetter.get(letter);
+    if (idx == null || !scrollEl) return;
+    const row = Math.floor(idx / cols);
+    const targetTop = Math.max(0, PAD_Y + row * rowH - inset);
+    scrollEl.scrollTop = targetTop;
+    setScrollTop(scrollEl.scrollTop);
+    setActiveLetter(letter);
+    if (letterTimerRef.current != null) window.clearTimeout(letterTimerRef.current);
+    if (!holdPill) {
+      letterTimerRef.current = window.setTimeout(() => setActiveLetter(null), 500);
+    }
+  };
+
+  const letterFromPointer = (el: HTMLElement, clientY: number): string | null => {
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0 || letterIndex.letters.length === 0) return null;
+    const ratio = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
+    const idx = Math.floor(ratio * letterIndex.letters.length);
+    return letterIndex.letters[idx] ?? null;
+  };
 
   return (
     <>
@@ -282,8 +345,62 @@ export const PosterGrid = memo(function PosterGrid({
         </>
       )}
     </div>
+    {letterIndex.letters.length >= 4 && (
+      <nav
+        aria-label="Jump to letter"
+        className="glass-float absolute right-2 top-1/2 z-10 flex -translate-y-1/2 select-none flex-col items-center rounded-full px-1 py-1.5"
+        onPointerDown={(e) => {
+          railDraggingRef.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const l = letterFromPointer(e.currentTarget, e.clientY);
+          if (l) jumpToLetter(l, true);
+        }}
+        onPointerMove={(e) => {
+          if (!railDraggingRef.current) return;
+          const l = letterFromPointer(e.currentTarget, e.clientY);
+          if (l && l !== activeLetter) jumpToLetter(l, true);
+        }}
+        onPointerUp={() => {
+          railDraggingRef.current = false;
+          if (letterTimerRef.current != null) window.clearTimeout(letterTimerRef.current);
+          letterTimerRef.current = window.setTimeout(() => setActiveLetter(null), 350);
+        }}
+        onPointerCancel={() => {
+          railDraggingRef.current = false;
+          setActiveLetter(null);
+        }}
+      >
+        {letterIndex.letters.map((letter) => (
+          <button
+            key={letter}
+            type="button"
+            tabIndex={0}
+            aria-label={`Jump to ${letter}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              jumpToLetter(letter);
+            }}
+            className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold leading-none transition-colors ${
+              activeLetter === letter
+                ? "bg-accent text-ink-950"
+                : "text-white/60 hover:text-white"
+            }`}
+          >
+            {letter}
+          </button>
+        ))}
+      </nav>
+    )}
+    {activeLetter && (
+      <div
+        aria-hidden="true"
+        className="glass-float pointer-events-none absolute right-11 top-1/2 z-20 grid h-14 w-14 -translate-y-1/2 place-items-center rounded-full text-2xl font-bold text-accent"
+      >
+        {activeLetter}
+      </div>
+    )}
     {scrollTop > 120 && (
-      <button aria-label="Back to top" className="glass-float absolute bottom-5 right-6 z-10 grid h-10 w-10 place-items-center rounded-full"
+      <button aria-label="Back to top" className="glass-float absolute bottom-5 right-9 z-10 grid h-10 w-10 place-items-center rounded-full"
         onClick={() => scrollEl?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}>
         <ChevronDownIcon className="rotate-180" />
       </button>

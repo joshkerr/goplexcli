@@ -1190,6 +1190,9 @@ export default function App() {
               onSelect={handleSelect}
               favorites={favorites}
               onToggleFavorite={toggleFavorite}
+              showLetterRail={
+                !showSearch && sortCategory !== null && sortPref?.sortField === "title"
+              }
             />
           </div>
           {active === "settings" && !showSearch && (
