@@ -111,6 +111,46 @@ func groupTitles(c *cache.Cache, opts BrowseOptions) []showSummary {
 			}
 		}
 	}
+	sortShowSummaries(groups)
+	return groups
+}
+
+// groupTitlesWithIndex builds show summaries directly from the cached
+// mediaIndex (skipping movie rows and avoiding repeated hash-map growth).
+func groupTitlesWithIndex(c *cache.Cache, idx *mediaIndex, opts BrowseOptions) []showSummary {
+	if idx == nil {
+		return groupTitles(c, opts)
+	}
+	groups := make([]showSummary, 0, len(idx.showOrder))
+	for _, title := range idx.showOrder {
+		epIndices := idx.episodesByShow[title]
+		if len(epIndices) == 0 {
+			continue
+		}
+		g := showSummary{
+			first: &c.Media[epIndices[0]],
+			count: len(epIndices),
+		}
+		for _, ei := range epIndices {
+			m := &c.Media[ei]
+			g.latest = max(g.latest, m.AddedAt)
+			g.matches = g.matches || opts.matchesSource(m)
+			if opts.Watch != "" {
+				switch watchState(m) {
+				case "progress":
+					g.playing = true
+				case "watched":
+					g.watched++
+				}
+			}
+		}
+		groups = append(groups, g)
+	}
+	sortShowSummaries(groups)
+	return groups
+}
+
+func sortShowSummaries(groups []showSummary) {
 	// Precompute lowercased titles once instead of inside the comparator.
 	lower := make([]string, len(groups))
 	for i := range groups {
@@ -122,7 +162,6 @@ func groupTitles(c *cache.Cache, opts BrowseOptions) []showSummary {
 		}
 		return lower[i] < lower[j]
 	})
-	return groups
 }
 
 func (g showSummary) card(a *App) MediaCardDTO {
@@ -131,7 +170,7 @@ func (g showSummary) card(a *App) MediaCardDTO {
 }
 
 func (a *App) filteredShows(c *cache.Cache, opts BrowseOptions) []MediaCardDTO {
-	groups := groupTitles(c, opts)
+	groups := groupTitlesWithIndex(c, a.mediaIndexFor(c), opts)
 	cards := make([]MediaCardDTO, 0, len(groups))
 	for _, g := range groups {
 		if !g.matches || (opts.Year != 0 && g.first.Year != opts.Year) {

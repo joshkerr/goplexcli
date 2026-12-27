@@ -61,7 +61,7 @@ func (a *App) resolveDownloadTargets(keys []string, destOverride string) ([]down
 		return nil, "", fmt.Errorf("media cache is empty")
 	}
 
-	items, missing, err := resolveItems(c, keys)
+	items, missing, err := a.resolveItems(c, keys)
 	if err != nil {
 		return nil, "", err
 	}

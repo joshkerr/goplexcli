@@ -258,7 +258,7 @@ func (a *App) DownloadRemote(keys []string, serverName string, onExisting string
 	if c == nil {
 		return fmt.Errorf("media cache is empty")
 	}
-	items, missing, err := resolveItems(c, keys)
+	items, missing, err := a.resolveItems(c, keys)
 	if err != nil {
 		return err
 	}

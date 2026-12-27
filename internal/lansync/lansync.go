@@ -90,11 +90,40 @@ type Server struct {
 
 	fav        *favorites.Store // nil = favorites endpoints disabled
 	favChanged func()           // optional, called after a peer's POST changes the set
+
+	delta           *DeltaLog                               // optional incremental delta log for /cache/delta
+	progress        *ProgressStore                          // optional LWW watch progress store for /progress
+	progressChanged func(applied map[string]ProgressEntry)  // optional callback on POST /progress changes
+
+	gzMu sync.Mutex // serializes regenerating the pre-compressed media.json.gz
 }
 
 // NewServer creates a Server that reports freshness via metaFn.
 func NewServer(metaFn MetaFunc) *Server {
-	return &Server{metaFn: metaFn}
+	return &Server{
+		metaFn:   metaFn,
+		delta:    NewDeltaLog(),
+		progress: NewProgressStore(),
+	}
+}
+
+// DeltaLog returns the server's incremental delta log so hosts can record
+// cache diffs on reindex/update.
+func (s *Server) DeltaLog() *DeltaLog {
+	return s.delta
+}
+
+// ProgressStore returns the server's LWW watch-progress store.
+func (s *Server) ProgressStore() *ProgressStore {
+	return s.progress
+}
+
+// ServeProgress enables/configures the /progress LWW watch-progress endpoint.
+func (s *Server) ServeProgress(store *ProgressStore, onChange func(applied map[string]ProgressEntry)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.progress = store
+	s.progressChanged = onChange
 }
 
 // ServeFavorites enables the /favorites endpoints backed by store. onChange
@@ -161,8 +190,10 @@ func (s *Server) StartOn(port int) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/cache/meta", s.serveMeta)
+	mux.HandleFunc("/cache/delta", s.serveDelta)
 	mux.HandleFunc("/cache", s.serveCache)
 	mux.HandleFunc("/favorites", s.serveFavorites)
+	mux.HandleFunc("/progress", s.serveProgress)
 	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.server.Serve(listener) }()
 
@@ -221,15 +252,105 @@ func (s *Server) serveMeta(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(m)
 }
 
-// serveCache streams the on-disk media.json gzipped. Serving the raw file (vs.
-// re-marshaling) preserves the exact LastUpdated stamp so freshness comparisons
-// stay meaningful as a cache hops between machines.
+// cacheETag computes a fast ETag from the cache file's size and mtime without
+// hashing 250+ MB on every request.
+func cacheETag(info os.FileInfo) string {
+	return fmt.Sprintf("\"%x-%x\"", info.Size(), info.ModTime().UnixNano())
+}
+
+// ensureGzipCache maintains a pre-compressed media.json.gz alongside media.json
+// so /cache serves with exact Content-Length and zero per-request gzip CPU.
+func (s *Server) ensureGzipCache(srcPath string, srcInfo os.FileInfo) (string, os.FileInfo, error) {
+	gzPath := srcPath + ".gz"
+	if gzInfo, err := os.Stat(gzPath); err == nil && gzInfo.Size() > 0 && !gzInfo.ModTime().Before(srcInfo.ModTime()) {
+		return gzPath, gzInfo, nil
+	}
+
+	s.gzMu.Lock()
+	defer s.gzMu.Unlock()
+	if gzInfo, err := os.Stat(gzPath); err == nil && gzInfo.Size() > 0 && !gzInfo.ModTime().Before(srcInfo.ModTime()) {
+		return gzPath, gzInfo, nil
+	}
+
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(srcPath), ".media-gz-*.tmp")
+	if err != nil {
+		return "", nil, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	gz := gzip.NewWriter(tmp)
+	if _, err := io.Copy(gz, src); err != nil {
+		_ = gz.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := gz.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", nil, err
+	}
+	if err := os.Rename(tmpPath, gzPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", nil, err
+	}
+	gzInfo, err := os.Stat(gzPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return gzPath, gzInfo, nil
+}
+
+// serveCache streams the pre-compressed media.json.gz with ETag / If-None-Match
+// (304 Not Modified) and exact Content-Length.
 func (s *Server) serveCache(w http.ResponseWriter, r *http.Request) {
 	path, err := cache.GetCachePath()
 	if err != nil {
 		http.Error(w, "cache unavailable", http.StatusInternalServerError)
 		return
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		http.Error(w, "no cache", http.StatusNotFound)
+		return
+	}
+
+	etag := cacheETag(info)
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && (inm == etag || inm == "W/"+etag || inm == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	gzPath, gzInfo, err := s.ensureGzipCache(path, info)
+	if err == nil {
+		f, openErr := os.Open(gzPath)
+		if openErr == nil {
+			defer f.Close()
+			w.Header().Set("Content-Type", "application/gzip")
+			w.Header().Set("Content-Length", strconv.FormatInt(gzInfo.Size(), 10))
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_, _ = io.Copy(w, f)
+			return
+		}
+	}
+
+	// Fallback: stream gzip on the fly if pre-compressed file couldn't be written.
 	f, err := os.Open(path)
 	if err != nil {
 		http.Error(w, "no cache", http.StatusNotFound)
@@ -241,6 +362,75 @@ func (s *Server) serveCache(w http.ResponseWriter, r *http.Request) {
 	gz := gzip.NewWriter(w)
 	defer gz.Close()
 	_, _ = io.Copy(gz, f)
+}
+
+// serveDelta returns incremental cache changes since `?since=<rfc3339>` as JSON
+// (or `{full: true}` when the delta is too old or too large, instructing the
+// client to fall back to a full `/cache` pull).
+func (s *Server) serveDelta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sinceRaw := strings.TrimSpace(r.URL.Query().Get("since"))
+	if sinceRaw == "" {
+		http.Error(w, "missing since query parameter", http.StatusBadRequest)
+		return
+	}
+	since, err := time.Parse(time.RFC3339Nano, sinceRaw)
+	if err != nil {
+		since, err = time.Parse(time.RFC3339, sinceRaw)
+		if err != nil {
+			http.Error(w, "invalid since timestamp", http.StatusBadRequest)
+			return
+		}
+	}
+
+	var m Meta
+	if s.metaFn != nil {
+		m = s.metaFn()
+	}
+	resp := s.delta.Since(since, m.LastUpdated, m.Count)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// serveProgress shares LWW watch progress across desktop and iOS peers.
+func (s *Server) serveProgress(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	st, onChange := s.progress, s.progressChanged
+	s.mu.Unlock()
+	if st == nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		data, err := st.Export()
+		if err != nil {
+			http.Error(w, "progress unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	case http.MethodPost:
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<22))
+		if err != nil {
+			http.Error(w, "read body", http.StatusBadRequest)
+			return
+		}
+		applied, changed, err := st.MergeData(body)
+		if err != nil {
+			http.Error(w, "bad progress payload", http.StatusBadRequest)
+			return
+		}
+		if changed && onChange != nil {
+			onChange(applied)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // serveFavorites shares the favorites set with peers. GET returns the local

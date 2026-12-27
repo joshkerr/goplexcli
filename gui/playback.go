@@ -12,6 +12,7 @@ import (
 
 	"github.com/joshkerr/goplexcli/internal/cache"
 	"github.com/joshkerr/goplexcli/internal/config"
+	"github.com/joshkerr/goplexcli/internal/lansync"
 	"github.com/joshkerr/goplexcli/internal/libserver"
 	"github.com/joshkerr/goplexcli/internal/player"
 	"github.com/joshkerr/goplexcli/internal/plex"
@@ -41,8 +42,8 @@ func (a *App) Play(keys []string, resume bool) error {
 		return fmt.Errorf("media cache is empty - build your library first")
 	}
 
-	// Resolve items in the requested order.
-	items, missing, err := resolveItems(c, keys)
+	// Resolve items in the requested order using the cached mediaIndex.
+	items, missing, err := a.resolveItems(c, keys)
 	if err != nil {
 		return err
 	}
@@ -164,9 +165,9 @@ func (a *App) playAttempt(items []*plex.MediaItem, client *plex.Client, streamUR
 		fitWG.Wait()
 		if offsets := tracker.Progress(); len(offsets) > 0 {
 			played = true
-			persistProgress(offsets)
-			// Reload Continue Watching on the next browse.
-			a.invalidateMedia()
+			// Mutate the in-memory cache in place + schedule a debounced disk
+			// save instead of dropping and re-parsing 250 MB media.json.
+			a.persistPlaybackOffsets(offsets)
 		}
 	}
 
@@ -296,6 +297,28 @@ func resolveStreamWithFailover(cfg *config.Config, it *plex.MediaItem) (*plex.Cl
 	return nil, plex.Stream{}, lastErr
 }
 
+// resolveItems uses the App's cached mediaIndex for O(1) lookups per key.
+func (a *App) resolveItems(c *cache.Cache, keys []string) (items []*plex.MediaItem, missing []string, err error) {
+	return resolveItemsWithIndex(c, a.mediaIndexFor(c), keys)
+}
+
+func resolveItemsWithIndex(c *cache.Cache, idx *mediaIndex, keys []string) (items []*plex.MediaItem, missing []string, err error) {
+	if idx == nil {
+		return resolveItems(c, keys)
+	}
+	for _, k := range keys {
+		if pos, ok := idx.byKey[k]; ok && pos < len(c.Media) {
+			items = append(items, &c.Media[pos])
+		} else {
+			missing = append(missing, k)
+		}
+	}
+	if len(items) == 0 {
+		return nil, missing, fmt.Errorf("none of the requested items were found in the cache")
+	}
+	return items, missing, nil
+}
+
 // resolveItems looks up cached items by key, preserving the requested order.
 // Keys absent from the cache are returned in missing so the caller can warn
 // rather than dropping them silently; it is an error only when nothing resolves.
@@ -315,6 +338,57 @@ func resolveItems(c *cache.Cache, keys []string) (items []*plex.MediaItem, missi
 		return nil, missing, fmt.Errorf("none of the requested items were found in the cache")
 	}
 	return items, missing, nil
+}
+
+// persistPlaybackOffsets updates the in-memory media cache in place, records
+// the entries in the LAN progress store for iOS sync, invalidates hero slides,
+// and schedules a debounced async disk save (avoiding dropping/re-parsing a
+// 250 MB media.json after every playback).
+func (a *App) persistPlaybackOffsets(offsets map[string]int) {
+	if len(offsets) == 0 {
+		return
+	}
+	c := a.media()
+	if c == nil {
+		persistProgress(offsets)
+		return
+	}
+	idx := a.mediaIndexFor(c)
+	now := time.Now().Unix()
+	updated := false
+	a.mediaMu.Lock()
+	for k, offsetMs := range offsets {
+		pos, ok := idx.byKey[k]
+		if !ok || pos >= len(c.Media) {
+			continue
+		}
+		item := &c.Media[pos]
+		finished := false
+		if item.Duration > 0 && float64(offsetMs) >= 0.9*float64(item.Duration) {
+			finished = true
+			if item.ViewOffset != 0 || item.ViewCount == 0 {
+				item.ViewOffset = 0
+				item.ViewCount++
+			}
+		} else {
+			item.ViewOffset = offsetMs
+		}
+		item.LastViewedAt = now
+		updated = true
+		if a.lan != nil {
+			a.lan.ProgressStore().Record(lansync.ItemID(*item), lansync.ProgressEntry{
+				OffsetMs:   item.ViewOffset,
+				DurationMs: item.Duration,
+				UpdatedAt:  now,
+				Finished:   finished,
+			})
+		}
+	}
+	a.mediaMu.Unlock()
+	if updated {
+		a.invalidateHeroCache()
+		a.scheduleCacheSave(false)
+	}
 }
 
 // persistProgress flushes tracked playback offsets into the local cache so

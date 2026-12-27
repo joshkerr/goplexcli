@@ -100,11 +100,16 @@ func (a *App) media() *cache.Cache {
 }
 
 // setMedia replaces the in-memory media cache (used after a reindex so the new
-// library is served without re-reading disk).
+// library is served without re-reading disk) and records an incremental diff
+// for /cache/delta when replacing an older cache.
 func (a *App) setMedia(c *cache.Cache) {
 	a.mediaMu.Lock()
+	prev := a.mediaCache
 	a.mediaCache = c
 	a.mediaMu.Unlock()
+	if a.lan != nil && prev != nil && c != nil && prev != c {
+		go a.lan.DeltaLog().RecordDiff(prev, c)
+	}
 	a.invalidateHeroCache()
 	a.refreshLibraryServer()
 }
@@ -115,6 +120,9 @@ func (a *App) setMedia(c *cache.Cache) {
 // mutations to items in place stay visible through it.
 type mediaIndex struct {
 	byKey          map[string]int
+	byItemID       map[string]int // ServerName+Key -> index (matches iOS MediaItem.id)
+	movies         []int          // cache-order indices of movie items
+	showOrder      []string       // distinct show ParentTitle in first-seen cache order
 	episodesByShow map[string][]int // cache-order indices of episodes per ParentTitle
 }
 
@@ -124,15 +132,28 @@ func (a *App) mediaIndexFor(c *cache.Cache) *mediaIndex {
 	if a.mediaIdx != nil && a.idxBuiltFrom == c {
 		return a.mediaIdx
 	}
-	idx := &mediaIndex{byKey: make(map[string]int), episodesByShow: make(map[string][]int)}
+	idx := &mediaIndex{
+		byKey:          make(map[string]int, len(c.Media)),
+		byItemID:       make(map[string]int, len(c.Media)),
+		episodesByShow: make(map[string][]int),
+	}
 	for i := range c.Media {
 		m := &c.Media[i]
 		if m.Key != "" {
 			if _, dup := idx.byKey[m.Key]; !dup {
 				idx.byKey[m.Key] = i
 			}
+			itemID := m.ServerName + m.Key
+			if _, dup := idx.byItemID[itemID]; !dup {
+				idx.byItemID[itemID] = i
+			}
 		}
-		if m.Type == "episode" && m.ParentTitle != "" {
+		if m.Type == "movie" {
+			idx.movies = append(idx.movies, i)
+		} else if m.Type == "episode" && m.ParentTitle != "" {
+			if _, seen := idx.episodesByShow[m.ParentTitle]; !seen {
+				idx.showOrder = append(idx.showOrder, m.ParentTitle)
+			}
 			idx.episodesByShow[m.ParentTitle] = append(idx.episodesByShow[m.ParentTitle], i)
 		}
 	}
@@ -864,27 +885,24 @@ func (a *App) Search(query string) []MediaCardDTO {
 		return a.filterMoviesByField(c, field, value)
 	}
 
-	// Rank titles first. Formatting and registering poster URLs for every
-	// non-matching movie is costly on large libraries.
-	titles := make([]string, 0, len(c.Media))
-	movies := make([]int, 0, len(c.Media))
-	for i := range c.Media {
-		if c.Media[i].Type == "movie" {
-			titles = append(titles, c.Media[i].Title)
-			movies = append(movies, i)
-		}
+	// Rank titles first using the cached mediaIndex so Search skips scanning
+	// 300k+ episode rows.
+	idx := a.mediaIndexFor(c)
+	groups := groupTitlesWithIndex(c, idx, BrowseOptions{})
+	titles := make([]string, 0, len(idx.movies)+len(groups))
+	for _, mi := range idx.movies {
+		titles = append(titles, c.Media[mi].Title)
 	}
-	groups := groupTitles(c, BrowseOptions{})
 	for _, g := range groups {
 		titles = append(titles, g.first.ParentTitle)
 	}
 	matches := fuzzy.Find(query, titles)
 	out := make([]MediaCardDTO, 0, min(len(matches), searchLimit))
 	for _, m := range matches {
-		if m.Index < len(movies) {
-			out = append(out, a.toCard(&c.Media[movies[m.Index]]))
+		if m.Index < len(idx.movies) {
+			out = append(out, a.toCard(&c.Media[idx.movies[m.Index]]))
 		} else {
-			out = append(out, groups[m.Index-len(movies)].card(a))
+			out = append(out, groups[m.Index-len(idx.movies)].card(a))
 		}
 		if len(out) >= searchLimit {
 			break

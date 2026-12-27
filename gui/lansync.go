@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/joshkerr/goplexcli/internal/lansync"
+	"github.com/joshkerr/goplexcli/internal/plex"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -23,7 +24,59 @@ func (a *App) newSyncServer() *lansync.Server {
 		return m
 	})
 	srv.ServeFavorites(a.fav, a.emitFavoritesChanged)
+	srv.ServeProgress(srv.ProgressStore(), a.applySyncedProgress)
 	return srv
+}
+
+// applySyncedProgress merges watch progress received via POST /progress directly
+// into the in-memory media cache and schedules a debounced disk save.
+func (a *App) applySyncedProgress(applied map[string]lansync.ProgressEntry) {
+	if len(applied) == 0 {
+		return
+	}
+	c := a.media()
+	if c == nil {
+		return
+	}
+	idx := a.mediaIndexFor(c)
+	changed := false
+	a.mediaMu.Lock()
+	for id, entry := range applied {
+		// Match by ServerName+Key (ItemID) or bare Key.
+		var item *plex.MediaItem
+		if pos, ok := idx.byItemID[id]; ok && pos < len(c.Media) {
+			item = &c.Media[pos]
+		} else if pos, ok := idx.byKey[id]; ok && pos < len(c.Media) {
+			item = &c.Media[pos]
+		}
+		if item == nil {
+			continue
+		}
+		if entry.UpdatedAt > 0 && item.LastViewedAt > entry.UpdatedAt {
+			continue
+		}
+		if entry.Finished {
+			if item.ViewOffset != 0 || item.ViewCount == 0 {
+				item.ViewOffset = 0
+				if item.ViewCount == 0 {
+					item.ViewCount = 1
+				}
+				changed = true
+			}
+		} else if entry.OffsetMs >= 0 && item.ViewOffset != entry.OffsetMs {
+			item.ViewOffset = entry.OffsetMs
+			changed = true
+		}
+		if entry.UpdatedAt > item.LastViewedAt {
+			item.LastViewedAt = entry.UpdatedAt
+			changed = true
+		}
+	}
+	a.mediaMu.Unlock()
+	if changed {
+		a.invalidateHeroCache()
+		a.scheduleCacheSave(false)
+	}
 }
 
 // syncFavoritesAtStartup merges favorites with LAN peers in the background
