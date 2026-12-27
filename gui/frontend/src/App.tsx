@@ -30,6 +30,7 @@ import Select from "./components/Select";
 import { FilterMenu } from "./components/FilterMenu";
 import { reconcileCards, retainEqual, statusEqual } from "./lib/reconcile";
 import type { LibraryOp, SyncCardState } from "./components/SyncCard";
+import { RefreshBeam, RefreshPill, RefreshSettleSheen } from "./components/RefreshRibbon";
 
 // The content header's title for each grid.
 const TITLES: Record<Category, string> = {
@@ -818,9 +819,12 @@ export default function App() {
   // run clears itself after a moment; a failed one keeps its error up until
   // dismissed or the next run starts.
   const [syncCard, setSyncCard] = useState<SyncCardState | null>(null);
+  const [syncSheenKey, setSyncSheenKey] = useState(0);
   const finishSyncCard = useCallback(
-    (phase: "done" | "failed", message: string, fallbackOp: LibraryOp) =>
-      setSyncCard((c) => ({ op: c?.op ?? fallbackOp, phase, message })),
+    (phase: "done" | "failed", message: string, fallbackOp: LibraryOp) => {
+      if (phase === "done") setSyncSheenKey((n) => n + 1);
+      setSyncCard((c) => ({ op: c?.op ?? fallbackOp, phase, message }));
+    },
     []
   );
   useEffect(() => {
@@ -1149,8 +1153,10 @@ export default function App() {
               </FilterMenu>
             </div>
             {activeFilters > 0 && <Pills pills={pills} clear={clearFilters} />}
+            <RefreshBeam active={!!indexing || syncCard?.phase === "running"} />
           </header>
         )}
+        {showHeader && <RefreshPill card={syncCard} />}
 
         {/* Content. The poster grid owns its own scroll (it's virtualized) and
             stays mounted underneath the Downloads/Settings panels, which overlay
@@ -1164,6 +1170,7 @@ export default function App() {
           style={drawerMedia ? { marginRight: DRAWER_WIDTH } : undefined}
         >
           <div className={`relative isolate h-full ${overlayShown ? "invisible" : ""}`}>
+            <RefreshSettleSheen settleKey={syncSheenKey} />
             <PosterGrid
               key={gridCategory}
               category={gridCategory}
