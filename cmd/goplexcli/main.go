@@ -4082,12 +4082,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 // startDownloadServer starts the remote download daemon in the background and
 // prints its banner. The returned function shuts it down.
 func startDownloadServer(cfg *config.Config) (func(), error) {
+	_, _, stop, err := startDownloadServerWithManager(cfg)
+	return stop, err
+}
+
+func startDownloadServerWithManager(cfg *config.Config) (*dlserver.Manager, string, func(), error) {
 	rcloneBin := cfg.RclonePath
 	if rcloneBin == "" {
 		rcloneBin = "rclone"
 	}
 	if _, err := exec.LookPath(rcloneBin); err != nil {
-		return nil, fmt.Errorf("rclone not found (%q) — install rclone or set rclone_path in config", rcloneBin)
+		return nil, "", nil, fmt.Errorf("rclone not found (%q) — install rclone or set rclone_path in config", rcloneBin)
 	}
 
 	// With nothing configured, ResolveDownloadDir falls back to the process
@@ -4096,16 +4101,16 @@ func startDownloadServer(cfg *config.Config) (func(), error) {
 	if cfg.DownloadDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("no download directory configured and no home directory found: %w", err)
+			return nil, "", nil, fmt.Errorf("no download directory configured and no home directory found: %w", err)
 		}
 		destOverride = filepath.Join(home, "Downloads")
 	}
 	destDir, err := cfg.ResolveDownloadDir(destOverride)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return nil, fmt.Errorf("failed to create download directory: %w", err)
+		return nil, "", nil, fmt.Errorf("failed to create download directory: %w", err)
 	}
 
 	// The token gates every download request. Generate one on the first run
@@ -4113,11 +4118,11 @@ func startDownloadServer(cfg *config.Config) (func(), error) {
 	if cfg.ServeToken == "" {
 		token, err := dlserver.GenerateToken()
 		if err != nil {
-			return nil, fmt.Errorf("failed to generate access token: %w", err)
+			return nil, "", nil, fmt.Errorf("failed to generate access token: %w", err)
 		}
 		cfg.ServeToken = token
 		if err := cfg.Save(); err != nil {
-			return nil, fmt.Errorf("failed to save access token: %w", err)
+			return nil, "", nil, fmt.Errorf("failed to save access token: %w", err)
 		}
 	}
 
@@ -4151,7 +4156,7 @@ func startDownloadServer(cfg *config.Config) (func(), error) {
 
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
-		return nil, fmt.Errorf("failed to listen on %s: %w", listen, err)
+		return nil, "", nil, fmt.Errorf("failed to listen on %s: %w", listen, err)
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = httpSrv.Serve(listener) }()
@@ -4172,7 +4177,7 @@ func startDownloadServer(cfg *config.Config) (func(), error) {
 	if restarted := mgr.Restore(); restarted > 0 {
 		fmt.Println(successStyle.Render(fmt.Sprintf("✓ Restarting %d interrupted download(s)", restarted)))
 	}
-	return func() {
+	return mgr, destDir, func() {
 		mgr.Shutdown()
 		_ = httpSrv.Close()
 	}, nil

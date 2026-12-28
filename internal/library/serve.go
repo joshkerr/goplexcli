@@ -23,6 +23,12 @@ type ServiceOptions struct {
 	Listen string
 	// Token, when set, is required on every request (see config.LibraryToken).
 	Token string
+	// FallbackToken, when set, is also accepted as an API token alongside Token.
+	FallbackToken string
+	// CFAccessTeamDomain and CFAccessAUD enable Cloudflare Zero Trust JWT
+	// authentication and fail-closed enforcement on proxied requests.
+	CFAccessTeamDomain string
+	CFAccessAUD        string
 	// ImageCacheDir stores proxied TMDB artwork.
 	ImageCacheDir string
 	// Version is reported by /identity.
@@ -57,11 +63,14 @@ type Service struct {
 func NewService(opts ServiceOptions) *Service {
 	s := &Service{opts: opts, files: map[string]libserver.FileInfo{}}
 	s.srv = libserver.New(s, libserver.Options{
-		Token:         opts.Token,
-		ImageCacheDir: opts.ImageCacheDir,
-		Version:       opts.Version,
-		RcloneBin:     opts.RcloneBin,
-		API:           opts.Browse,
+		Token:              opts.Token,
+		FallbackToken:      opts.FallbackToken,
+		CFAccessTeamDomain: opts.CFAccessTeamDomain,
+		CFAccessAUD:        opts.CFAccessAUD,
+		ImageCacheDir:      opts.ImageCacheDir,
+		Version:            opts.Version,
+		RcloneBin:          opts.RcloneBin,
+		API:                opts.Browse,
 	})
 	return s
 }
@@ -81,6 +90,7 @@ func (s *Service) SetItems(items []plex.MediaItem, serverName string) {
 		}
 		files[id] = libserver.FileInfo{
 			Path:     it.FilePath,
+			Size:     it.Size,
 			Duration: it.Duration,
 			Title:    it.Title,
 			Type:     it.Type,

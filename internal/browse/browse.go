@@ -9,6 +9,7 @@
 package browse
 
 import (
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -36,9 +37,11 @@ type Card struct {
 
 // Media is a full movie or episode record.
 type Media struct {
+	ID              string  `json:"id,omitempty"`
 	Key             string  `json:"key"`
 	Type            string  `json:"type"`
 	Title           string  `json:"title"`
+	Tagline         string  `json:"tagline,omitempty"`
 	Year            int     `json:"year,omitempty"`
 	Summary         string  `json:"summary,omitempty"`
 	Rating          float64 `json:"rating,omitempty"`
@@ -58,6 +61,12 @@ type Media struct {
 	ProgressPct     int     `json:"progressPct,omitempty"`
 	Thumb           string  `json:"thumb,omitempty"`
 	ShowThumb       string  `json:"showThumb,omitempty"`
+	Art             string  `json:"art,omitempty"`
+	ClearLogo       string  `json:"clearLogo,omitempty"`
+	FileName        string  `json:"fileName,omitempty"`
+	Container       string  `json:"container,omitempty"`
+	Size            int64   `json:"size,omitempty"`
+	AudioLanguages  string  `json:"audioLanguages,omitempty"`
 	Favorite        bool    `json:"favorite,omitempty"`
 	// Playable is true for items this server streams; StreamPath is the
 	// path to request for the file bytes (Range supported).
@@ -82,11 +91,15 @@ type Show struct {
 	Title         string   `json:"title"`
 	Year          int      `json:"year,omitempty"`
 	Summary       string   `json:"summary,omitempty"`
+	Rating        float64  `json:"rating,omitempty"`
 	Genre         string   `json:"genre,omitempty"`
 	ContentRating string   `json:"contentRating,omitempty"`
 	Studio        string   `json:"studio,omitempty"`
 	Cast          string   `json:"cast,omitempty"`
 	Thumb         string   `json:"thumb,omitempty"`
+	Art           string   `json:"art,omitempty"`
+	ClearLogo     string   `json:"clearLogo,omitempty"`
+	SampleKey     string   `json:"sampleKey,omitempty"`
 	EpisodeCount  int      `json:"episodeCount"`
 	Favorite      bool     `json:"favorite,omitempty"`
 	Seasons       []Season `json:"seasons"`
@@ -183,8 +196,9 @@ func NewIndex(items []plex.MediaItem, local func(*plex.MediaItem) bool) *Index {
 			if it.AddedAt > s.latest {
 				s.latest = it.AddedAt
 			}
-			// Prefer an episode that carries the show poster and summary.
-			if s.rep.GrandparentThumb == "" && it.GrandparentThumb != "" {
+			// Prefer an episode that carries the show poster and backdrop.
+			if (s.rep.GrandparentThumb == "" && it.GrandparentThumb != "") ||
+				(s.rep.Art == "" && it.Art != "") {
 				s.rep = it
 			}
 		}
@@ -298,14 +312,38 @@ func (ix *Index) showCard(s *showInfo, fav map[string]bool) Card {
 	}
 }
 
+func (ix *Index) artFor(it *plex.MediaItem) string {
+	if !ix.local(it) {
+		return ""
+	}
+	return it.Art
+}
+
+func (ix *Index) logoFor(it *plex.MediaItem) string {
+	if !ix.local(it) {
+		return ""
+	}
+	return it.ClearLogo
+}
+
 func (ix *Index) media(it *plex.MediaItem, fav map[string]bool) Media {
 	m := Media{
-		Key: it.Key, Type: it.Type, Title: it.Title, Year: it.Year, Summary: it.Summary,
+		Key: it.Key, Type: it.Type, Title: it.Title, Tagline: it.Tagline, Year: it.Year, Summary: it.Summary,
 		Rating: it.Rating, Duration: it.Duration, ContentRating: it.ContentRating, Studio: it.Studio,
 		Director: it.Director, Genre: it.Genre, Cast: it.Cast, OriginallyAired: it.OriginallyAired,
 		ParentTitle: it.ParentTitle, GrandTitle: it.GrandTitle, Index: it.Index, ParentIndex: it.ParentIndex,
 		ViewOffset: it.ViewOffset, ViewCount: it.ViewCount, ProgressPct: ProgressPct(it),
-		Thumb: ix.thumbFor(it), Favorite: fav[it.Key], RclonePath: it.RclonePath, Server: it.ServerName,
+		Thumb: ix.thumbFor(it), Art: ix.artFor(it), ClearLogo: ix.logoFor(it),
+		Size: it.Size, AudioLanguages: it.AudioLanguages,
+		Favorite: fav[it.Key], RclonePath: it.RclonePath, Server: it.ServerName,
+	}
+	if it.FilePath != "" {
+		m.FileName = filepath.Base(it.FilePath)
+		m.Container = strings.TrimPrefix(strings.ToLower(filepath.Ext(it.FilePath)), ".")
+	} else if it.RclonePath != "" {
+		base := filepath.Base(strings.ReplaceAll(it.RclonePath, "\\", "/"))
+		m.FileName = base
+		m.Container = strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")
 	}
 	if it.Type == "episode" {
 		m.ShowThumb = showThumb(ix, it)
@@ -313,6 +351,7 @@ func (ix *Index) media(it *plex.MediaItem, fav map[string]bool) Media {
 	}
 	if ix.local(it) {
 		if id, ok := libserver.IDFromKey(it.Key); ok {
+			m.ID = id
 			m.Playable = true
 			m.StreamPath = libserver.FilePrefix + id
 		}
@@ -432,6 +471,27 @@ func (ix *Index) Browse(q Query, fav map[string]bool) Page {
 	return Page{Total: total, Offset: q.Offset, Items: cards}
 }
 
+// RawItem returns the underlying MediaItem pointer for key, or nil.
+func (ix *Index) RawItem(key string) *plex.MediaItem {
+	return ix.byKey[key]
+}
+
+// ShowEpisodeItems returns the raw episodes of show matching season (or all seasons when season < 0), sorted in playback order.
+func (ix *Index) ShowEpisodeItems(title string, season int) []*plex.MediaItem {
+	s, ok := ix.showByName[title]
+	if !ok {
+		return nil
+	}
+	var eps []*plex.MediaItem
+	for _, ep := range s.episodes {
+		if season < 0 || int(ep.ParentIndex) == season {
+			eps = append(eps, ep)
+		}
+	}
+	sortEpisodes(eps)
+	return eps
+}
+
 // Item returns a movie or episode by key.
 func (ix *Index) Item(key string, fav map[string]bool) (Media, bool) {
 	it, ok := ix.byKey[key]
@@ -449,9 +509,12 @@ func (ix *Index) Show(title string, fav map[string]bool) (Show, bool) {
 	}
 	rep := s.rep
 	out := Show{
-		Key: "show:" + s.title, Title: s.title, Year: rep.Year, Genre: rep.Genre,
+		Key: "show:" + s.title, Title: s.title, Year: rep.Year, Summary: rep.Tagline,
+		Rating: rep.Rating, Genre: rep.Genre,
 		ContentRating: rep.ContentRating, Studio: rep.Studio, Cast: rep.Cast,
-		Thumb: showThumb(ix, rep), EpisodeCount: len(s.episodes), Favorite: fav["show:"+s.title],
+		Thumb: showThumb(ix, rep), Art: ix.artFor(rep), ClearLogo: ix.logoFor(rep),
+		SampleKey: rep.Key,
+		EpisodeCount: len(s.episodes), Favorite: fav["show:"+s.title],
 	}
 	seasons := map[int]*Season{}
 	for _, ep := range s.episodes {

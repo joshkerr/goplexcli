@@ -3,13 +3,17 @@ package browse
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/joshkerr/goplexcli/internal/dlengine"
+	"github.com/joshkerr/goplexcli/internal/dlserver"
 	"github.com/joshkerr/goplexcli/internal/favorites"
 	"github.com/joshkerr/goplexcli/internal/plex"
 )
@@ -31,6 +35,13 @@ type Source struct {
 	Favorites *favorites.Store
 	// SetWatched marks an item watched or unwatched (nil disables it).
 	SetWatched func(key string, watched bool) error
+	// Downloads exposes the daemon's rclone download queue so the Prism Web UI
+	// can transfer cloud items directly into the local download directory (Lumen).
+	Downloads    *dlserver.Manager
+	DownloadDest string
+	// TriggerScan starts an asynchronous library scan (returns false if one is already running).
+	TriggerScan func(full bool) bool
+	IsScanning  func() bool
 	// Name and Version identify the server in /status.
 	Name, Version string
 	// Updated reports when the library was last indexed (may be nil).
@@ -115,11 +126,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			updated = h.src.Updated()
 		}
 		h.withIndex(func(ix *Index) {
+			scanning := h.src.IsScanning != nil && h.src.IsScanning()
 			resp := map[string]any{
 				"name": h.src.Name, "version": h.src.Version, "api": APIVersion,
-				"status":     ix.Status(),
-				"categories": Categories,
-				"features":   h.features(),
+				"status":       ix.Status(),
+				"categories":   Categories,
+				"features":     h.features(),
+				"scanning":     scanning,
+				"downloadDest": h.src.DownloadDest,
 			}
 			if !updated.IsZero() {
 				resp["lastUpdated"] = updated.UTC().Format(time.RFC3339)
@@ -236,6 +250,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"key": body.Key, "watched": body.Watched})
 
+	case "downloads":
+		h.handleDownloads(w, r)
+
+	case "downloads/cancel":
+		h.handleDownloadCancel(w, r)
+
+	case "downloads/clear":
+		h.handleDownloadClear(w, r)
+
+	case "scan":
+		h.handleScan(w, r)
+
 	default:
 		errJSON(w, http.StatusNotFound, "not found")
 	}
@@ -256,14 +282,196 @@ func (h *Handler) serveShow(w http.ResponseWriter, title string, f map[string]bo
 }
 
 func (h *Handler) features() []string {
-	out := []string{"browse", "search", "stream", "timeline"}
+	out := []string{"browse", "search", "stream", "mkv-stream", "timeline"}
 	if h.src.Favorites != nil {
 		out = append(out, "favorites")
 	}
 	if h.src.SetWatched != nil {
 		out = append(out, "watched")
 	}
+	if h.src.Downloads != nil {
+		out = append(out, "downloads")
+	}
+	if h.src.TriggerScan != nil {
+		out = append(out, "scan")
+	}
 	return out
+}
+
+func (h *Handler) handleDownloads(w http.ResponseWriter, r *http.Request) {
+	if h.src.Downloads == nil {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"available": false,
+				"dest":      "",
+				"items":     []dlengine.Progress{},
+			})
+			return
+		}
+		errJSON(w, http.StatusServiceUnavailable, "download queue is not enabled on this daemon")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items := h.src.Downloads.List()
+		if items == nil {
+			items = []dlengine.Progress{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available": true,
+			"dest":      h.src.DownloadDest,
+			"items":     items,
+		})
+	case http.MethodPost:
+		var body struct {
+			Keys       []string `json:"keys"`
+			Show       string   `json:"show"`
+			Season     *int     `json:"season"`
+			OnExisting string   `json:"onExisting"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			errJSON(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		onExisting := body.OnExisting
+		if onExisting == "" {
+			onExisting = "skip"
+		}
+		if onExisting != "skip" && onExisting != "replace" && onExisting != "overwrite" {
+			errJSON(w, http.StatusBadRequest, "invalid onExisting value")
+			return
+		}
+		if onExisting == "overwrite" {
+			onExisting = ""
+		}
+
+		var reqs []dlserver.DownloadRequest
+		var missingErr string
+		h.withIndex(func(ix *Index) {
+			var targets []*plex.MediaItem
+			for _, k := range body.Keys {
+				if it := ix.RawItem(k); it != nil {
+					targets = append(targets, it)
+				}
+			}
+			if body.Show != "" {
+				season := -1
+				if body.Season != nil {
+					season = *body.Season
+				}
+				targets = append(targets, ix.ShowEpisodeItems(body.Show, season)...)
+			}
+			if len(targets) == 0 {
+				missingErr = "no matching items found"
+				return
+			}
+			seen := map[string]bool{}
+			for _, it := range targets {
+				if seen[it.Key] {
+					continue
+				}
+				seen[it.Key] = true
+				src := strings.TrimSpace(it.RclonePath)
+				if src == "" {
+					src = strings.TrimSpace(it.FilePath)
+				}
+				if src == "" {
+					continue
+				}
+				name := ""
+				if it.FilePath != "" {
+					name = filepath.Base(it.FilePath)
+				} else {
+					name = filepath.Base(strings.ReplaceAll(src, "\\", "/"))
+				}
+				title := it.Title
+				if it.Type == "episode" && it.ParentTitle != "" {
+					title = fmt.Sprintf("%s — S%02dE%02d · %s", it.ParentTitle, it.ParentIndex, it.Index, it.Title)
+				}
+				reqs = append(reqs, dlserver.DownloadRequest{
+					Src:        src,
+					Name:       name,
+					Type:       it.Type,
+					Show:       it.ParentTitle,
+					Title:      title,
+					Year:       it.Year,
+					OnExisting: onExisting,
+				})
+			}
+		})
+		if missingErr != "" {
+			errJSON(w, http.StatusNotFound, missingErr)
+			return
+		}
+		if len(reqs) == 0 {
+			errJSON(w, http.StatusUnprocessableEntity, "selected items have no rclone or local source path")
+			return
+		}
+		res, err := h.src.Downloads.Submit(reqs)
+		if err != nil {
+			errJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, res)
+	default:
+		errJSON(w, http.StatusMethodNotAllowed, "GET or POST required")
+	}
+}
+
+func (h *Handler) handleDownloadCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		errJSON(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if h.src.Downloads == nil {
+		errJSON(w, http.StatusServiceUnavailable, "download queue is not enabled")
+		return
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&body); err != nil || body.ID == "" {
+		errJSON(w, http.StatusBadRequest, "id is required")
+		return
+	}
+	if err := h.src.Downloads.Cancel(body.ID); err != nil {
+		errJSON(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": body.ID})
+}
+
+func (h *Handler) handleDownloadClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		errJSON(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if h.src.Downloads == nil {
+		errJSON(w, http.StatusServiceUnavailable, "download queue is not enabled")
+		return
+	}
+	if err := h.src.Downloads.ClearFinished(); err != nil {
+		errJSON(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) handleScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		errJSON(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if h.src.TriggerScan == nil {
+		errJSON(w, http.StatusServiceUnavailable, "library scan is not enabled")
+		return
+	}
+	var body struct {
+		Full bool `json:"full"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&body)
+	started := h.src.TriggerScan(body.Full)
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": started, "scanning": true})
 }
 
 func validCategory(c string) bool {

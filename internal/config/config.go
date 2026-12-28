@@ -190,6 +190,11 @@ type Config struct {
 	FFmpegPath      string `json:"ffmpeg_path,omitempty"`
 	FFprobePath     string `json:"ffprobe_path,omitempty"`
 	MkvPropEditPath string `json:"mkvpropedit_path,omitempty"`
+
+	// CFAccessTeamDomain and CFAccessAUD enable Cloudflare Zero Trust JWT
+	// authentication on the library server / Prism web UI.
+	CFAccessTeamDomain string `json:"cf_access_team_domain,omitempty"`
+	CFAccessAUD        string `json:"cf_access_aud,omitempty"`
 }
 
 // ArtworkEnabled reports whether downloads get cover art embedded.
@@ -423,6 +428,12 @@ func Load() (*Config, error) {
 	// Migrate legacy single-server config to multi-server
 	if err := config.MigrateLegacy(); err != nil {
 		return nil, err
+	}
+	if v := os.Getenv("GOPLEXCLI_CF_ACCESS_TEAM_DOMAIN"); v != "" {
+		config.CFAccessTeamDomain = v
+	}
+	if v := os.Getenv("GOPLEXCLI_CF_ACCESS_AUD"); v != "" {
+		config.CFAccessAUD = v
 	}
 
 	return &config, nil

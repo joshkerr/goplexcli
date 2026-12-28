@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prism — Cinema Player</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/web/static/app.css">
+</head>
+<body class="player-body">
+  <div class="player-stage" id="player-stage">
+    <video id="player-video" class="player-video" playsinline preload="auto"></video>
+
+    <div class="sub-overlay" id="sub-overlay">
+      <span class="sub-cue hidden" id="sub-cue"></span>
+    </div>
+
+    <div class="player-spinner" id="player-spinner">Loading stream…</div>
+
+    <header class="osd-top">
+      <div class="controls-group">
+        <a href="/" class="osd-btn" id="btn-back">← Library</a>
+        <div class="osd-title-wrap">
+          <span class="osd-title" id="osd-title">Loading…</span>
+          <span class="osd-sub" id="osd-sub"></span>
+        </div>
+      </div>
+      <div class="controls-group">
+        <span class="mode-badge" id="mode-badge">Probing…</span>
+      </div>
+    </header>
+
+    <div class="upnext-card hidden" id="upnext-card"></div>
+
+    <footer class="osd-bottom">
+      <div class="scrub-row">
+        <span class="time-label" id="time-cur">0:00</span>
+        <input type="range" id="scrub-slider" class="scrub-slider" min="0" max="1000" value="0" step="1">
+        <span class="time-label" id="time-rem">-0:00</span>
+      </div>
+
+      <div class="controls-row">
+        <div class="controls-group">
+          <button type="button" class="osd-btn" id="btn-play">▶ Play</button>
+          <button type="button" class="osd-btn" id="btn-back10" title="Back 10s">-10s</button>
+          <button type="button" class="osd-btn" id="btn-fwd30" title="Forward 30s">+30s</button>
+          <button type="button" class="osd-btn" id="btn-mute">🔊</button>
+          <input type="range" id="vol-slider" class="vol-slider" min="0" max="1" step="0.02" value="1">
+        </div>
+
+        <div class="controls-group">
+          <select id="sel-chapters" class="select-glass hidden" title="Chapters"></select>
+          <select id="sel-audio" class="select-glass hidden" title="Audio track"></select>
+          <select id="sel-subs" class="select-glass" title="Subtitles"></select>
+          <button type="button" class="osd-btn hidden" id="btn-sub-minus" title="Subtitle -0.25s">Sub -0.25s</button>
+          <button type="button" class="osd-btn hidden" id="btn-sub-plus" title="Subtitle +0.25s">Sub +0.25s</button>
+          <select id="sel-quality" class="select-glass" title="Streaming quality">
+            <option value="remux">Original (Direct Stream)</option>
+            <option value="1080">Transcode 1080p</option>
+            <option value="720">Transcode 720p</option>
+            <option value="480">Transcode 480p</option>
+          </select>
+          <button type="button" class="osd-btn hidden" id="btn-next-ep">Next Ep →</button>
+          <button type="button" class="osd-btn" id="btn-fs" title="Fullscreen (F)">⛶</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast-host" class="toast-host"></div>
+
+  <script src="/web/static/common.js"></script>
+  <script src="/web/static/player.js"></script>
+</body>
+</html>

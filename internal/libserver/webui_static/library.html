@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prism — Cloud Cinema</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/web/static/app.css">
+</head>
+<body class="library-body">
+  <header class="topbar">
+    <div class="brand" id="brand-home" title="Prism Home">
+      <img class="brand-icon" src="/favicon.svg" alt="Prism">
+      <div class="brand-text">
+        <span class="brand-title">Prism</span>
+        <span class="brand-sub" id="server-subtitle">Cloud Cinema</span>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="nav-tabs" aria-label="Library sections">
+      <button type="button" class="nav-tab active" data-tab="home">Home</button>
+      <button type="button" class="nav-tab" data-tab="movies">
+        <span>Movies</span>
+        <span class="nav-count" id="count-movies">0</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="shows">
+        <span>TV Shows</span>
+        <span class="nav-count" id="count-shows">0</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="favorites">Favorites</button>
+      <button type="button" class="nav-tab" data-tab="transfers" id="tab-transfers">
+        <span>Vault Transfers</span>
+        <span class="nav-count nav-badge-gold hidden" id="count-transfers">0</span>
+      </button>
+    </nav>
+
+    <div class="topbar-right">
+      <div class="search-wrap">
+        <span class="search-icon">⌕</span>
+        <input type="search" id="search-input" class="search-input" placeholder="Search titles, cast:, director: (⌘K)" autocomplete="off">
+        <button type="button" id="search-clear" class="search-clear hidden" title="Clear search">×</button>
+      </div>
+      <button type="button" id="btn-scan" class="icon-btn" title="Rescan libraries">↻ Scan</button>
+    </div>
+  </header>
+
+  <main class="main-wrap" id="main-content"></main>
+
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-host" class="toast-host"></div>
+
+  <script src="/web/static/common.js"></script>
+  <script src="/web/static/library.js"></script>
+</body>
+</html>

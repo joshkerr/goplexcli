@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/joshkerr/goplexcli/internal/browse"
 	"github.com/joshkerr/goplexcli/internal/cache"
 	"github.com/joshkerr/goplexcli/internal/config"
+	"github.com/joshkerr/goplexcli/internal/dlserver"
 	"github.com/joshkerr/goplexcli/internal/favorites"
 	"github.com/joshkerr/goplexcli/internal/lansync"
 	"github.com/joshkerr/goplexcli/internal/library"
@@ -859,22 +861,29 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Download server (remote GUIs submit rclone transfers here).
+	// Download server (remote GUIs and the Prism Web UI submit rclone transfers here).
+	var dlMgr *dlserver.Manager
+	var dlDest string
 	if !daemonNoDownloads {
-		stop, err := startDownloadServer(cfg)
+		mgr, dest, stop, err := startDownloadServerWithManager(cfg)
 		if err != nil {
 			fmt.Println(warningStyle.Render("Download server not started: " + err.Error()))
 		} else {
+			dlMgr = mgr
+			dlDest = dest
 			defer stop()
 		}
 	}
 
 	// One favorites store, shared by the LAN sync server and the browse API,
-	// so a star set from the Android app reaches peers and vice versa.
+	// so a star set from the Android app or Prism Web UI reaches peers and vice versa.
 	favStore := favorites.NewStore()
 
-	// Library server: streams local files and proxies artwork.
+	// Library server: streams local files, proxies artwork, and serves Prism Web UI.
 	state := &daemonState{server: library.ServerName(cfg)}
+	var scanActive atomic.Bool
+	var triggerScanFn func(full bool) bool
+
 	libs := cfg.GetEnabledLibraries()
 	if !daemonNoLibrary {
 		cacheDir, err := config.GetCacheDir()
@@ -882,12 +891,15 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		svc := library.NewService(library.ServiceOptions{
-			Listen:        cfg.LibraryListen,
-			Token:         cfg.LibraryToken,
-			ImageCacheDir: library.ImageCacheDir(cacheDir),
-			Version:       version,
-			RcloneBin:     cfg.RclonePath,
-			Timeline:      state.timeline,
+			Listen:             cfg.LibraryListen,
+			Token:              cfg.LibraryToken,
+			FallbackToken:      cfg.ServeToken,
+			CFAccessTeamDomain: cfg.CFAccessTeamDomain,
+			CFAccessAUD:        cfg.CFAccessAUD,
+			ImageCacheDir:      library.ImageCacheDir(cacheDir),
+			Version:            version,
+			RcloneBin:          cfg.RclonePath,
+			Timeline:           state.timeline,
 			Search: func(ctx context.Context, kind, query string, year int) ([]libserver.Candidate, error) {
 				cfg, err := config.Load()
 				if err != nil {
@@ -903,9 +915,18 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 				return state.rematch(ctx, cacheDir, key, tmdbID)
 			},
 			Browse: browse.NewHandler(browse.Source{
-				View:       state.view,
-				Favorites:  favStore,
-				SetWatched: state.setWatched,
+				View:         state.view,
+				Favorites:    favStore,
+				SetWatched:   state.setWatched,
+				Downloads:    dlMgr,
+				DownloadDest: dlDest,
+				TriggerScan: func(full bool) bool {
+					if triggerScanFn == nil {
+						return false
+					}
+					return triggerScanFn(full)
+				},
+				IsScanning: scanActive.Load,
 				Name:       state.server,
 				Version:    version,
 				Updated:    state.updated,
@@ -978,7 +999,11 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			fmt.Println(infoStyle.Render("A scan is already running; request ignored."))
 			return
 		}
-		defer state.scanning.Unlock()
+		scanActive.Store(true)
+		defer func() {
+			scanActive.Store(false)
+			state.scanning.Unlock()
+		}()
 		cfg, err := config.Load() // pick up libraries added while running
 		if err != nil {
 			fmt.Println(warningStyle.Render("Scan skipped, config unreadable: " + err.Error()))
@@ -994,6 +1019,17 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			return
 		}
 		reload("Scan finished")
+	}
+	triggerScanFn = func(full bool) bool {
+		if scanActive.Load() {
+			return false
+		}
+		reason := "Rescan requested (Web UI)…"
+		if full {
+			reason = "Full re-enrichment requested (Web UI)…"
+		}
+		go scanMode(reason, full)
+		return true
 	}
 	scan := func(reason string) { scanMode(reason, false) }
 	if !daemonNoLibrary && (len(libs) > 0 || cfg.HasPlex()) {

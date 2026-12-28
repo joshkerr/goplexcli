@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,26 +87,31 @@ type Resolver interface {
 
 // Options configures a Server.
 type Options struct {
-	Token         string       // if non-empty, every request except /identity must carry it as X-Plex-Token (query or header); else 401 JSON {"error":"unauthorized"}
-	ImageCacheDir string       // where proxied TMDB images are stored (required for image routes)
-	ImageCacheMax int64        // bytes; prune oldest files beyond this (default 2 GiB)
-	ImageBaseURL  string       // default "https://image.tmdb.org/t/p"; tests override
-	HTTPClient    *http.Client // for image fetches; default 30s timeout
-	MachineID     string       // reported by /identity; default "goplexcli-library"
-	Version       string       // reported by /identity
-	RcloneBin     string       // rclone executable for streaming unmounted files; default "rclone"
+	Token              string       // if non-empty, every request except /identity must carry it as X-Plex-Token (query or header); else 401 JSON {"error":"unauthorized"}
+	FallbackToken      string       // optional secondary token (e.g. daemon serve_token) accepted alongside Token
+	CFAccessTeamDomain string       // Cloudflare Zero Trust team domain (e.g. "kerr.cloudflareaccess.com")
+	CFAccessAUD        string       // Cloudflare Access Application Audience (AUD) tag(s)
+	ImageCacheDir      string       // where proxied TMDB images are stored (required for image routes)
+	ImageCacheMax      int64        // bytes; prune oldest files beyond this (default 2 GiB)
+	ImageBaseURL       string       // default "https://image.tmdb.org/t/p"; tests override
+	HTTPClient         *http.Client // for image fetches; default 30s timeout
+	MachineID          string       // reported by /identity; default "goplexcli-library"
+	Version            string       // reported by /identity
+	RcloneBin          string       // rclone executable for streaming unmounted files; default "rclone"
 	// API, if set, serves everything under /api/ (the browse API) after
 	// the token check.
 	API http.Handler
 }
 
-// Server serves the Plex-compatible endpoints for a Resolver.
+// Server serves the Plex-compatible endpoints and embedded Prism Web UI for a Resolver.
 type Server struct {
 	rclone *rcloneStreamer
 	res    Resolver
 	opts   Options
 
-	images *imageCache
+	images         *imageCache
+	streamInitOnce sync.Once
+	stream         *streamRuntime
 }
 
 // New builds a Server. Zero-value Options fields take the documented defaults.
@@ -151,8 +157,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Browser streaming endpoints (/api/v1/stream*) authorize either via
+	// standard server credentials or an item-scoped HMAC stream ticket.
+	if p == "/api/v1/stream" || strings.HasPrefix(p, "/api/v1/stream/") {
+		s.handleStreamRoutes(w, r, p)
+		return
+	}
+
 	if !s.authorized(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	if s.serveWebUI(w, r, p) {
 		return
 	}
 
@@ -223,17 +240,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// authorized reports whether the request carries the configured token (or
-// no token is configured).
+// authorized reports whether the request carries a valid configured token,
+// a verified Cloudflare Access JWT, or arrives directly on an unproxied
+// LAN/loopback socket when no library_token is set.
 func (s *Server) authorized(r *http.Request) bool {
-	if s.opts.Token == "" {
+	got := strings.TrimSpace(r.Header.Get("X-Plex-Token"))
+	if got == "" {
+		if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			got = strings.TrimSpace(auth[7:])
+		}
+	}
+	if got == "" {
+		got = strings.TrimSpace(r.URL.Query().Get("X-Plex-Token"))
+	}
+	if got != "" {
+		if s.opts.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) == 1 {
+			return true
+		}
+		if s.opts.FallbackToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.FallbackToken)) == 1 {
+			return true
+		}
+	}
+
+	if s.cfAccessEnabled() {
+		if s.verifyCFAccessRequest(r) && csrfSafe(r) {
+			return true
+		}
+		if s.opts.Token != "" || isProxiedRequest(r) {
+			return false
+		}
 		return true
 	}
-	got := r.Header.Get("X-Plex-Token")
-	if got == "" {
-		got = r.URL.Query().Get("X-Plex-Token")
-	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) == 1
+
+	return s.opts.Token == ""
 }
 
 func (s *Server) handleIdentity(w http.ResponseWriter, _ *http.Request) {
