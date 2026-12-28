@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 32" fill="none">
+  <defs>
+    <linearGradient id="pl-tri" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#fffbeb"/>
+      <stop offset="48%" stop-color="#f5c451"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="pl-ray" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <polygon points="0.5,19.5 12.5,15.2 12.5,17.4 0.5,21.7" fill="#fef3c7" fill-opacity="0.82"/>
+  <polygon points="25.5,12.2 41.5,6.5 41.5,9.6 26.5,14.2" fill="url(#pl-ray)"/>
+  <polygon points="27,15.5 41.5,14.5 41.5,17.6 28,17.7" fill="url(#pl-ray)"/>
+  <polygon points="28.5,18.8 41,22.5 41,25.6 29.5,21" fill="url(#pl-ray)"/>
+  <polygon points="19.5,3 31.5,27.5 7.5,27.5" fill="url(#pl-tri)"/>
+  <polygon points="19.5,3 31.5,27.5 19.5,23.2" fill="#b45309" fill-opacity="0.52"/>
+  <polygon points="19.5,3 19.5,23.2 7.5,27.5" fill="#ffffff" fill-opacity="0.30"/>
+  <polygon points="17.2,14.2 23.2,17.8 17.2,21.4" fill="#0d1017"/>
+</svg>

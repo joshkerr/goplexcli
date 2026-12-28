@@ -158,7 +158,8 @@
       state.status = st;
       var sub = document.getElementById("server-subtitle");
       if (st && st.name) {
-        sub.textContent = st.name + " · " + formatNumber((st.status && st.status.episodes) || 0) + " episodes";
+        sub.textContent = st.name;
+        sub.title = formatNumber((st.status && st.status.episodes) || 0) + " episodes indexed";
       }
       if (st && st.status) {
         document.getElementById("count-movies").textContent = formatNumber(st.status.movies);

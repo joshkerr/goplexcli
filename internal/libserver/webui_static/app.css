@@ -81,40 +81,51 @@ a {
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 11px;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
+  overflow: visible;
 }
 
-.brand-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  box-shadow: 0 6px 18px var(--gold-glow);
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.12;
+.brand-mark {
+  height: 27px;
+  width: auto;
+  display: block;
+  flex: none;
+  filter: drop-shadow(0 0 11px rgba(245, 196, 81, 0.34));
 }
 
 .brand-title {
-  font-size: 18px;
+  font-size: 21px;
   font-weight: 700;
-  letter-spacing: -0.015em;
-  background: linear-gradient(135deg, #fef3c7 0%, #f5c451 50%, #e5a00d 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+  line-height: 1;
+}
+
+.brand-sep {
+  width: 1px;
+  height: 15px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 1px;
+  flex: none;
 }
 
 .brand-sub {
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-400);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 640px) {
+  .brand-sep, .brand-sub {
+    display: none;
+  }
 }
 
 .nav-tabs {
