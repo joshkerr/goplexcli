@@ -19,11 +19,11 @@ export function Splash({ children }: { children?: ReactNode }) {
       </div>
 
       <div className="relative mt-7 leading-tight">
-        <div className="text-2xl font-semibold tracking-tight text-white">
-          Goplex
+        <div className="bg-gradient-to-br from-[#fef3c7] via-[#f5c451] to-[#e5a00d] bg-clip-text text-2xl font-bold tracking-tight text-transparent">
+          Prism
         </div>
         <div className="mt-1 text-[11px] font-medium uppercase tracking-widest text-white/40">
-          Media
+          Cloud Cinema
         </div>
       </div>
 

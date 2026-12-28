@@ -30,7 +30,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:     "GoplexCLI",
+		Title:     "Prism",
 		Width:     1320,
 		Height:    860,
 		MinWidth:  minWindowW,

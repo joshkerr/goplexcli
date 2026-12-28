@@ -34,10 +34,10 @@ export function Setup({ status, onReady, onToast }: Props) {
           <BrandMark
             width={60}
             height={60}
-            className="drop-shadow-[0_8px_24px_rgba(120,90,240,0.4)]"
+            className="drop-shadow-[0_8px_24px_rgba(229,160,13,0.38)]"
           />
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-white">
-            GoplexCLI
+          <h1 className="mt-4 bg-gradient-to-br from-[#fef3c7] via-[#f5c451] to-[#e5a00d] bg-clip-text text-2xl font-bold tracking-tight text-transparent">
+            Prism
           </h1>
           <p className="mt-1 text-sm text-white/50">
             Browse and stream your media library

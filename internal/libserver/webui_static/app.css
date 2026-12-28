@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "Outfit";
+  src: url("/web/static/outfit.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --ink-950: #080a0f;
   --ink-900: #0d1017;
@@ -30,7 +38,7 @@ html, body {
   padding: 0;
   background: var(--ink-950);
   color: var(--text-100);
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
 }
@@ -82,21 +90,22 @@ a {
 }
 
 .brand-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  box-shadow: 0 0 22px var(--gold-glow);
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px var(--gold-glow);
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
+  line-height: 1.12;
 }
 
 .brand-title {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  letter-spacing: -0.015em;
   background: linear-gradient(135deg, #fef3c7 0%, #f5c451 50%, #e5a00d 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;

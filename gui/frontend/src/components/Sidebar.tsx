@@ -130,11 +130,11 @@ export function Sidebar({
       >
         <BrandMark width={36} height={36} />
         <div className="flex-1 leading-tight">
-          <div className="text-[15px] font-semibold tracking-tight text-white">
-            Goplex
+          <div className="bg-gradient-to-br from-[#fef3c7] via-[#f5c451] to-[#e5a00d] bg-clip-text text-[17px] font-bold tracking-tight text-transparent">
+            Prism
           </div>
           <div className="text-[11px] font-medium uppercase tracking-widest text-white/40">
-            Media
+            Cloud Cinema
           </div>
         </div>
         <button

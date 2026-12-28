@@ -84,6 +84,8 @@ func staticContentType(name string) string {
 		return "application/javascript; charset=utf-8"
 	case ".svg":
 		return "image/svg+xml"
+	case ".woff2":
+		return "font/woff2"
 	case ".html":
 		return "text/html; charset=utf-8"
 	default:

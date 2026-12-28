@@ -1,17 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fde68a"/>
-      <stop offset="48%" stop-color="#f5c451"/>
-      <stop offset="100%" stop-color="#d97706"/>
+    <linearGradient id="ap-bg" x1="12%" y1="90%" x2="88%" y2="10%">
+      <stop offset="0%" stop-color="#361904"/>
+      <stop offset="52%" stop-color="#9a5b06"/>
+      <stop offset="100%" stop-color="#f5b82e"/>
     </linearGradient>
-    <linearGradient id="g2" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#92400e"/>
-      <stop offset="100%" stop-color="#e5a00d"/>
+    <linearGradient id="ap-orb" x1="20%" y1="10%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#fde68a" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="ap-tri" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="ap-ray" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#fffbeb" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#fde68a" stop-opacity="0.0"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="#0d1017"/>
-  <polygon points="32,9 54,48 10,48" fill="url(#g1)"/>
-  <polygon points="32,9 54,48 32,41" fill="url(#g2)" opacity="0.72"/>
-  <polygon points="32,9 32,41 10,48" fill="#fef3c7" opacity="0.22"/>
+  <rect width="256" height="256" rx="58" fill="url(#ap-bg)"/>
+  <circle cx="128" cy="128" r="90" fill="url(#ap-orb)" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2.5"/>
+  <polygon points="40,136 98,118 98,128 40,146" fill="#ffffff" fill-opacity="0.65"/>
+  <polygon points="154,104 216,82 216,100 158,116" fill="url(#ap-ray)"/>
+  <polygon points="158,118 218,114 218,132 163,132" fill="url(#ap-ray)"/>
+  <polygon points="163,134 214,146 214,164 168,148" fill="url(#ap-ray)"/>
+  <polygon points="128,60 186,174 70,174" fill="url(#ap-tri)" stroke="#ffffff" stroke-opacity="0.82" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="128,60 186,174 128,154" fill="#b45309" fill-opacity="0.46"/>
+  <polygon points="128,60 128,154 70,174" fill="#ffffff" fill-opacity="0.34"/>
+  <polygon points="118,114 145,130 118,146" fill="#ffffff" fill-opacity="0.92"/>
 </svg>
