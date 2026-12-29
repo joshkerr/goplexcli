@@ -10,6 +10,7 @@ package browse
 
 import (
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,21 @@ import (
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/sahilm/fuzzy"
 )
+
+var releaseFilenameNoiseRe = regexp.MustCompile(`(?i)(?:^|[ ._\-\[(])(2160p|1080p|720p|480p|bluray|blu-ray|web-dl|webdl|webrip|bdrip|brrip|remux|x264|x265|h264|h265|hevc)(?:$|[ ._\-\])])|\.(mkv|mp4|avi|m4v)$`)
+
+func cleanMovieCardTitle(title string, year int) (string, int) {
+	if releaseFilenameNoiseRe.MatchString(title) {
+		ni := library.ParseReleaseName(title)
+		if ni.Title != "" {
+			if year == 0 && ni.Year > 0 {
+				year = ni.Year
+			}
+			return ni.Title, year
+		}
+	}
+	return title, year
+}
 
 // Card is a grid tile.
 type Card struct {
@@ -291,8 +307,12 @@ func itoa(n int) string {
 }
 
 func (ix *Index) card(it *plex.MediaItem, fav map[string]bool) Card {
+	title, year := it.Title, it.Year
+	if it.Type == "movie" {
+		title, year = cleanMovieCardTitle(title, year)
+	}
 	c := Card{
-		Key: it.Key, Type: it.Type, Title: it.Title, Year: it.Year,
+		Key: it.Key, Type: it.Type, Title: title, Year: year,
 		Thumb: ix.thumbFor(it), ProgressPct: ProgressPct(it), ViewCount: it.ViewCount,
 		Favorite: fav[it.Key],
 	}

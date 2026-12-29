@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -10,6 +11,12 @@ import (
 	"github.com/joshkerr/goplexcli/internal/libserver"
 	"github.com/joshkerr/goplexcli/internal/plex"
 )
+
+var guiReleaseNoiseRe = regexp.MustCompile(`(?i)(?:^|[ ._\-\[(])(2160p|1080p|720p|480p|bluray|blu-ray|web-dl|webdl|webrip|bdrip|brrip|remux|x264|x265|h264|h265|hevc)(?:$|[ ._\-\])])|\.(mkv|mp4|avi|m4v)$`)
+
+func looksLikeReleaseTitle(title string) bool {
+	return guiReleaseNoiseRe.MatchString(title)
+}
 
 // MediaDTO is the frontend-facing shape of a media item (or a synthetic "show"
 // row). For real items Key is the Plex metadata key; for grouped shows it is
@@ -302,11 +309,21 @@ func (a *App) toCard(item *plex.MediaItem) MediaCardDTO {
 	if item.Type == "episode" {
 		thumb = a.showThumbURL(item, 320, 480)
 	}
+	title, year := item.Title, item.Year
+	if item.Type == "movie" && looksLikeReleaseTitle(title) {
+		ni := library.ParseReleaseName(title)
+		if ni.Title != "" {
+			title = ni.Title
+			if year == 0 && ni.Year > 0 {
+				year = ni.Year
+			}
+		}
+	}
 	return MediaCardDTO{
 		Key:          item.Key,
 		Type:         item.Type,
-		Title:        item.Title,
-		Year:         item.Year,
+		Title:        title,
+		Year:         year,
 		DisplayTitle: item.FormatMediaTitle(),
 		ThumbURL:     thumb,
 		ProgressPct:  progressPct(item),
