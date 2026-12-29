@@ -17,6 +17,62 @@
 
     <div class="player-spinner" id="player-spinner">Loading stream…</div>
 
+    <div class="prism-stats-hud hidden" id="stats-hud" role="region" aria-label="Stream and buffer telemetry">
+      <div class="phud-head">
+        <div class="phud-title-wrap">
+          <span class="phud-dot" id="hud-dot"></span>
+          <span class="phud-title">Stream &amp; Buffer Telemetry</span>
+          <span class="phud-pill" id="hud-state">Initializing</span>
+        </div>
+        <button type="button" class="phud-close" id="hud-close" title="Close stats (I)" aria-label="Close stats">✕</button>
+      </div>
+      <div class="phud-meter-wrap">
+        <div class="phud-meter-labels">
+          <span id="hud-buf-main">Buffer Ahead: 0.0s</span>
+          <span id="hud-buf-target">Target: 90s</span>
+        </div>
+        <progress class="phud-meter" id="hud-meter" max="1000" value="0"></progress>
+      </div>
+      <div class="phud-grid">
+        <div class="phud-cell">
+          <span class="phud-k">Fill Rate</span>
+          <span class="phud-v" id="hud-rate">—</span>
+        </div>
+        <div class="phud-cell">
+          <span class="phud-k">Speed vs Bitrate</span>
+          <span class="phud-v" id="hud-ratio">—</span>
+        </div>
+        <div class="phud-cell">
+          <span class="phud-k">Client Buffer</span>
+          <span class="phud-v" id="hud-client-mem">—</span>
+        </div>
+        <div class="phud-cell">
+          <span class="phud-k">Server Buffer</span>
+          <span class="phud-v" id="hud-server-mem">—</span>
+        </div>
+        <div class="phud-cell">
+          <span class="phud-k">Delivery &amp; Codec</span>
+          <span class="phud-v" id="hud-codec">—</span>
+        </div>
+        <div class="phud-cell">
+          <span class="phud-k">Frames &amp; Stalls</span>
+          <span class="phud-v" id="hud-frames">0 dropped · 0 stalls</span>
+        </div>
+        <div class="phud-cell phud-span2">
+          <span class="phud-k">Network Route</span>
+          <span class="phud-v phud-route-row"><span id="hud-route">—</span><a class="phud-lan-link hidden" id="hud-lan-link" href="#">Open Direct on LAN ↗</a></span>
+        </div>
+      </div>
+      <div class="phud-foot">
+        <span class="phud-k">Buffer Size</span>
+        <div class="phud-presets" id="hud-presets">
+          <button type="button" class="phud-preset" data-buf="30">30s Normal</button>
+          <button type="button" class="phud-preset active" data-buf="90">90s Large</button>
+          <button type="button" class="phud-preset" data-buf="180">180s Max</button>
+        </div>
+      </div>
+    </div>
+
     <header class="osd-top">
       <div class="controls-group">
         <a href="/" class="osd-btn" id="btn-back">← Library</a>
@@ -60,6 +116,12 @@
             <option value="720">Transcode 720p</option>
             <option value="480">Transcode 480p</option>
           </select>
+          <select id="sel-buffer" class="select-glass" title="Client buffer target">
+            <option value="30">Buffer: 30s</option>
+            <option value="90" selected>Buffer: 90s</option>
+            <option value="180">Buffer: 180s</option>
+          </select>
+          <button type="button" class="osd-btn" id="btn-stats" title="Buffer &amp; stream stats (I)">Stats</button>
           <button type="button" class="osd-btn hidden" id="btn-next-ep">Next Ep →</button>
           <button type="button" class="osd-btn" id="btn-fs" title="Fullscreen (F)">⛶</button>
         </div>

@@ -215,17 +215,29 @@ func TestMKVLiveRemuxHLSAndSubtitles(t *testing.T) {
 	if err := json.Unmarshal(body, &info); err != nil {
 		t.Fatal(err)
 	}
-	if !info.CanStream || info.Ticket == "" || info.Video == nil || info.Video.Codec != "h264" || len(info.AudioTracks) != 1 || len(info.Subtitles) != 1 {
+	if !info.CanStream || info.Ticket == "" || info.ServerBufferMB != 64 || info.BitrateBps <= 0 || info.Video == nil || info.Video.Codec != "h264" || len(info.AudioTracks) != 1 || len(info.Subtitles) != 1 {
 		t.Fatalf("unexpected StreamInfoResponse: %+v", info)
 	}
 
-	// 2. Ticket authorizes live fMP4 remux without X-Plex-Token header!
-	resp, fmp4 := get(t, srv.URL+"/api/v1/stream?id="+itemID+"&ticket="+info.Ticket+"&mode=remux")
+	// 2. Ticket authorizes live fMP4 remux without X-Plex-Token header + live /stream/stats!
+	const pipeSid = "prismpipe12345"
+	resp, fmp4 := get(t, srv.URL+"/api/v1/stream?id="+itemID+"&sid="+pipeSid+"&ticket="+info.Ticket+"&mode=remux")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("fMP4 stream = %d: %s", resp.StatusCode, fmp4)
 	}
 	if !bytes.Contains(fmp4, []byte("ftyp")) || !bytes.Contains(fmp4, []byte("moov")) || !bytes.Contains(fmp4, []byte("moof")) {
 		t.Fatalf("expected fragmented MP4 boxes, got %d bytes", len(fmp4))
+	}
+	resp, statsRaw := get(t, srv.URL+"/api/v1/stream/stats?sid="+pipeSid+"&id="+itemID+"&ticket="+info.Ticket)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream/stats = %d: %s", resp.StatusCode, statsRaw)
+	}
+	var stOut StreamStatsResponse
+	if err := json.Unmarshal(statsRaw, &stOut); err != nil {
+		t.Fatal(err)
+	}
+	if stOut.SessionID != pipeSid || stOut.Kind != "pipe" || stOut.MuxedBytes <= 0 || stOut.SentBytes != int64(len(fmp4)) || !stOut.EOF {
+		t.Fatalf("unexpected pipe StreamStatsResponse: %+v (len=%d)", stOut, len(fmp4))
 	}
 
 	// 3. Embedded subtitle track extracts to WebVTT via ticket.

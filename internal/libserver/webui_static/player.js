@@ -29,10 +29,38 @@
   var subMinusBtn = document.getElementById("btn-sub-minus");
   var subPlusBtn = document.getElementById("btn-sub-plus");
   var qualSel = document.getElementById("sel-quality");
+  var bufSel = document.getElementById("sel-buffer");
+  var statsBtn = document.getElementById("btn-stats");
   var nextEpBtn = document.getElementById("btn-next-ep");
   var fsBtn = document.getElementById("btn-fs");
   var subCueEl = document.getElementById("sub-cue");
   var upNextCard = document.getElementById("upnext-card");
+
+  var statsHudEl = document.getElementById("stats-hud");
+  var hudCloseBtn = document.getElementById("hud-close");
+  var hudDotEl = document.getElementById("hud-dot");
+  var hudStateEl = document.getElementById("hud-state");
+  var hudBufMainEl = document.getElementById("hud-buf-main");
+  var hudBufTargetEl = document.getElementById("hud-buf-target");
+  var hudMeterEl = document.getElementById("hud-meter");
+  var hudRateEl = document.getElementById("hud-rate");
+  var hudRatioEl = document.getElementById("hud-ratio");
+  var hudClientMemEl = document.getElementById("hud-client-mem");
+  var hudServerMemEl = document.getElementById("hud-server-mem");
+  var hudCodecEl = document.getElementById("hud-codec");
+  var hudFramesEl = document.getElementById("hud-frames");
+  var hudRouteEl = document.getElementById("hud-route");
+  var hudLanLinkEl = document.getElementById("hud-lan-link");
+  var hudPresetsEl = document.getElementById("hud-presets");
+
+  var BUFFER_PRESETS = {
+    30:  { sec: 30,  capBytes: 96 * 1024 * 1024 },
+    90:  { sec: 90,  capBytes: 224 * 1024 * 1024 },
+    180: { sec: 180, capBytes: 384 * 1024 * 1024 }
+  };
+  var SB_MAX_AHEAD_SEC = 75;
+  var SB_MAX_AHEAD_BYTES = 95 * 1024 * 1024;
+  var SB_KEEP_BEHIND_SEC = 28;
 
   var ua = navigator.userAgent || "";
   var isAppleSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
@@ -56,7 +84,22 @@
     nextEpisode: null,
     upNextDismissed: false,
     idleTimer: null,
-    timelineTimer: null
+    timelineTimer: null,
+    seekSeq: 0,
+    bufferTargetSec: 90,
+    activeStreamSid: "",
+    mse: null,
+    statsVisible: false,
+    statsTimer: null,
+    serverStatsTimer: null,
+    serverStats: null,
+    rateSamples: [],
+    smoothedRateBps: 0,
+    totalDownloadedBytes: 0,
+    prevRawBufEnd: 0,
+    stallCount: 0,
+    stallStartedAt: 0,
+    isBufferingWait: false
   };
 
   function parseQuery() {
@@ -243,8 +286,498 @@
     var nid = ep.id || idFromKey(ep.key);
     if (!nid) return;
     reportTimeline("stopped");
+    cleanupMSE();
     cleanupHLS();
     window.location.href = "/player?id=" + encodeURIComponent(nid);
+  }
+
+  function makeStreamSid() {
+    return "ps" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  function estimatedMediaBytesPerSec() {
+    if (pState.mse && pState.mse.active && pState.mse.appendedMediaSec > 1.5 && pState.mse.appendedBytesTotal > 0) {
+      return pState.mse.appendedBytesTotal / pState.mse.appendedMediaSec;
+    }
+    if (pState.quality !== "remux") {
+      var qh = parseInt(pState.quality, 10) || 1080;
+      if (qh <= 480) return 250000;
+      if (qh <= 720) return 562500;
+      return 1000000;
+    }
+    if (pState.info && pState.info.bitrateBps > 0) {
+      return pState.info.bitrateBps / 8;
+    }
+    var dur = totalDuration();
+    if (pState.info && pState.info.size > 0 && dur > 0) {
+      return pState.info.size / dur;
+    }
+    return 1500000;
+  }
+
+  function recordRateBytes(nBytes) {
+    if (!(nBytes > 0)) return;
+    var now = performance.now();
+    pState.totalDownloadedBytes += nBytes;
+    pState.rateSamples.push({ t: now, bytes: nBytes });
+    var cutoff = now - 3000;
+    while (pState.rateSamples.length > 0 && pState.rateSamples[0].t < cutoff) {
+      pState.rateSamples.shift();
+    }
+    var sum = 0;
+    for (var i = 0; i < pState.rateSamples.length; i++) sum += pState.rateSamples[i].bytes;
+    var spanSec = pState.rateSamples.length > 1 ? Math.max(0.25, (now - pState.rateSamples[0].t) / 1000) : 0.35;
+    var instBps = (sum * 8) / spanSec;
+    pState.smoothedRateBps = pState.smoothedRateBps > 0 ? (pState.smoothedRateBps * 0.45 + instBps * 0.55) : instBps;
+  }
+
+  function currentFillRateBps() {
+    var now = performance.now();
+    var cutoff = now - 2500;
+    while (pState.rateSamples.length > 0 && pState.rateSamples[0].t < cutoff) {
+      pState.rateSamples.shift();
+    }
+    if (!pState.rateSamples.length) {
+      pState.smoothedRateBps *= 0.5;
+      if (pState.smoothedRateBps < 40000) pState.smoothedRateBps = 0;
+    }
+    return pState.smoothedRateBps;
+  }
+
+  function resetStreamTelemetry() {
+    pState.rateSamples = [];
+    pState.smoothedRateBps = 0;
+    pState.totalDownloadedBytes = 0;
+    pState.prevRawBufEnd = 0;
+    pState.serverStats = null;
+  }
+
+  function getBufferedAheadInfo() {
+    var vt = isFinite(videoEl.currentTime) ? Math.max(0, videoEl.currentTime) : 0;
+    var sbAheadSec = 0;
+    var rawEnd = vt;
+    var b = videoEl.buffered;
+    if (b && b.length > 0) {
+      var matched = false;
+      for (var i = 0; i < b.length; i++) {
+        var s = b.start(i), e = b.end(i);
+        if (vt + 0.3 >= s && vt <= e + 0.5) {
+          sbAheadSec = Math.max(0, e - vt);
+          rawEnd = e;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        rawEnd = b.end(b.length - 1);
+        if (rawEnd > vt) sbAheadSec = rawEnd - vt;
+      }
+    }
+    var bpsBytes = Math.max(64000, estimatedMediaBytesPerSec());
+    var sbAheadBytes = sbAheadSec * bpsBytes;
+    var queueBytes = (pState.mse && pState.mse.active) ? pState.mse.queuedBytes : 0;
+    var queueSec = queueBytes / bpsBytes;
+    return {
+      sbAheadSec: sbAheadSec,
+      sbAheadBytes: sbAheadBytes,
+      queueBytes: queueBytes,
+      queueSec: queueSec,
+      totalAheadSec: sbAheadSec + queueSec,
+      totalAheadBytes: sbAheadBytes + queueBytes,
+      rawEnd: rawEnd,
+      bpsBytes: bpsBytes
+    };
+  }
+
+  function ascii4(u8, off) {
+    return String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]);
+  }
+
+  function hex2(n) {
+    return (n & 0xff).toString(16).padStart(2, "0");
+  }
+
+  function inspectMP4InitCodecs(u8, fallbackVideoMime) {
+    var view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    var pos = 0;
+    var moovStart = -1, moovEnd = -1;
+    while (pos + 8 <= u8.byteLength) {
+      var size = view.getUint32(pos);
+      var type = ascii4(u8, pos + 4);
+      var hdr = 8;
+      if (size === 1) {
+        if (pos + 16 > u8.byteLength) return { ready: false };
+        size = Number(view.getBigUint64(pos + 8));
+        hdr = 16;
+      } else if (size === 0) {
+        return { ready: true, mime: "" };
+      }
+      if (size < hdr) return { ready: true, mime: "" };
+      if (type === "moov") {
+        if (pos + size > u8.byteLength) {
+          return u8.byteLength < 2 * 1024 * 1024 ? { ready: false } : { ready: true, mime: "" };
+        }
+        moovStart = pos + hdr;
+        moovEnd = pos + size;
+        break;
+      }
+      if (type === "moof" || type === "mdat") break;
+      if (pos + size > u8.byteLength) {
+        return u8.byteLength < 512 * 1024 ? { ready: false } : { ready: true, mime: "" };
+      }
+      pos += size;
+    }
+    if (moovStart < 0) {
+      return u8.byteLength < 256 * 1024 ? { ready: false } : { ready: true, mime: "" };
+    }
+
+    var videoCodec = "";
+    var audioCodec = "";
+    var fbToken = "";
+    if (fallbackVideoMime) {
+      var m = /codecs="([^",]+)/.exec(fallbackVideoMime);
+      if (m) fbToken = m[1].trim();
+    }
+
+    function scanBoxes(start, end) {
+      var p = start;
+      while (p + 8 <= end) {
+        var sz = view.getUint32(p);
+        var tp = ascii4(u8, p + 4);
+        var hd = 8;
+        if (sz === 1) {
+          if (p + 16 > end) break;
+          sz = Number(view.getBigUint64(p + 8));
+          hd = 16;
+        } else if (sz === 0) {
+          sz = end - p;
+        }
+        if (sz < hd || p + sz > end) break;
+        var boxEnd = p + sz;
+        if (tp === "trak" || tp === "mdia" || tp === "minf" || tp === "stbl") {
+          scanBoxes(p + hd, boxEnd);
+        } else if (tp === "stsd" && p + hd + 8 <= boxEnd) {
+          scanSampleEntries(p + hd + 8, boxEnd);
+        }
+        p = boxEnd;
+      }
+    }
+
+    function scanSampleEntries(start, end) {
+      var p = start;
+      while (p + 8 <= end) {
+        var sz = view.getUint32(p);
+        var tp = ascii4(u8, p + 4);
+        if (sz < 16 || p + sz > end) break;
+        var entryEnd = p + sz;
+        if (tp === "avc1" || tp === "avc3") {
+          var cp = p + 86;
+          while (cp + 8 <= entryEnd) {
+            var csz = view.getUint32(cp);
+            var ctp = ascii4(u8, cp + 4);
+            if (csz < 8 || cp + csz > entryEnd) break;
+            if (ctp === "avcC" && csz >= 12) {
+              videoCodec = tp + "." + hex2(u8[cp + 9]) + hex2(u8[cp + 10]) + hex2(u8[cp + 11]);
+              break;
+            }
+            cp += csz;
+          }
+          if (!videoCodec) videoCodec = "avc1.640028";
+        } else if (tp === "hvc1" || tp === "hev1" || tp === "dvh1" || tp === "dvhe") {
+          if (fbToken && (fbToken.indexOf("hvc1") === 0 || fbToken.indexOf("hev1") === 0 || fbToken.indexOf("dvh1") === 0)) {
+            videoCodec = tp + fbToken.slice(4);
+          } else {
+            videoCodec = tp + ".1.6.L120.90";
+          }
+        } else if (tp === "av01") {
+          videoCodec = (fbToken && fbToken.indexOf("av01") === 0) ? fbToken : "av01.0.08M.08";
+        } else if (tp === "vp09") {
+          videoCodec = (fbToken && fbToken.indexOf("vp09") === 0) ? fbToken : "vp09.00.41.08";
+        } else if (tp === "mp4a") {
+          audioCodec = "mp4a.40.2";
+        }
+        p = entryEnd;
+      }
+    }
+
+    scanBoxes(moovStart, moovEnd);
+    if (!videoCodec) return { ready: true, mime: "" };
+    var list = audioCodec ? (videoCodec + "," + audioCodec) : videoCodec;
+    return { ready: true, mime: 'video/mp4; codecs="' + list + '"' };
+  }
+
+  function concatChunks(chunks, totalLen) {
+    var out = new Uint8Array(totalLen);
+    var off = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], off);
+      off += chunks[i].byteLength;
+    }
+    return out;
+  }
+
+  function cleanupMSE() {
+    if (!pState.mse) return;
+    var cur = pState.mse;
+    pState.mse = null;
+    cur.active = false;
+    cur.aborted = true;
+    try { cur.abortCtrl.abort(); } catch (_) {}
+    if (cur.pumpTimer) clearInterval(cur.pumpTimer);
+    if (cur.objectUrl) {
+      try { URL.revokeObjectURL(cur.objectUrl); } catch (_) {}
+    }
+  }
+
+  function pumpMSE(state) {
+    if (!state || !state.active || state.aborted || !state.sb) return;
+    var ms = state.ms;
+    var sb = state.sb;
+    if (ms.readyState !== "open" || sb.updating) return;
+
+    var vt = isFinite(videoEl.currentTime) ? Math.max(0, videoEl.currentTime) : 0;
+    if (videoEl.buffered && videoEl.buffered.length > 0) {
+      var bStart = videoEl.buffered.start(0);
+      var evictTo = vt - (state.quotaHit ? 8 : SB_KEEP_BEHIND_SEC);
+      if (evictTo > bStart + 4) {
+        try {
+          sb.remove(bStart, evictTo);
+          return;
+        } catch (_) {}
+      }
+    }
+
+    if (!state.queue.length) {
+      if (state.fetchEOF && ms.readyState === "open" && !sb.updating && !state.endedStream) {
+        state.endedStream = true;
+        try { ms.endOfStream(); } catch (_) {}
+      }
+      return;
+    }
+
+    var info = getBufferedAheadInfo();
+    if (state.quotaHit && info.sbAheadSec > 10) return;
+    if (info.sbAheadSec >= SB_MAX_AHEAD_SEC || (info.sbAheadSec >= 14 && info.sbAheadBytes >= SB_MAX_AHEAD_BYTES)) {
+      return;
+    }
+
+    var chunk = state.queue.shift();
+    state.queuedBytes -= chunk.byteLength;
+    try {
+      state.lastAttemptLen = chunk.byteLength;
+      sb.appendBuffer(chunk);
+      state.quotaHit = false;
+    } catch (err) {
+      state.queue.unshift(chunk);
+      state.queuedBytes += chunk.byteLength;
+      if (err && (err.name === "QuotaExceededError" || err.code === 22)) {
+        state.quotaHit = true;
+        if (videoEl.buffered && videoEl.buffered.length > 0 && vt - videoEl.buffered.start(0) > 6) {
+          try { sb.remove(videoEl.buffered.start(0), vt - 5); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  function buildPipeStreamURL(startSec, mode, reqHeight, sid) {
+    var u = "/api/v1/stream?id=" + encodeURIComponent(pState.id) +
+      "&ticket=" + encodeURIComponent(pState.ticket) +
+      "&start=" + encodeURIComponent(startSec.toFixed(2)) +
+      "&mode=" + encodeURIComponent(mode) +
+      "&audio=" + encodeURIComponent(pState.audioOrd);
+    if (reqHeight > 0) u += "&height=" + encodeURIComponent(reqHeight);
+    if (sid) u += "&sid=" + encodeURIComponent(sid);
+    return u;
+  }
+
+  async function startMSEPipe(startSec, mode, reqHeight, seq) {
+    cleanupMSE();
+    resetStreamTelemetry();
+    var sid = makeStreamSid();
+    pState.activeStreamSid = sid;
+    var streamURL = buildPipeStreamURL(startSec, mode, reqHeight, sid);
+
+    var abortCtrl = new AbortController();
+    var ms = new MediaSource();
+    var objectUrl = URL.createObjectURL(ms);
+    var state = {
+      active: true,
+      aborted: false,
+      sid: sid,
+      mode: mode,
+      ms: ms,
+      sb: null,
+      objectUrl: objectUrl,
+      abortCtrl: abortCtrl,
+      queue: [],
+      queuedBytes: 0,
+      appendedBytesTotal: 0,
+      appendedMediaSec: 0,
+      lastAttemptLen: 0,
+      snappedStart: false,
+      decodedFirstFrame: false,
+      quotaHit: false,
+      fetchEOF: false,
+      endedStream: false,
+      pumpTimer: null
+    };
+    pState.mse = state;
+    modeBadgeEl.textContent = mode === "remux"
+      ? ("Direct Stream · " + pState.bufferTargetSec + "s Buffer")
+      : ("Live Transcode · " + (reqHeight || 1080) + "p");
+
+    function fallbackProgressive() {
+      if (state.aborted || seq !== pState.seekSeq) return;
+      cleanupMSE();
+      var fbSid = makeStreamSid();
+      pState.activeStreamSid = fbSid;
+      modeBadgeEl.textContent = mode === "remux" ? "Direct Stream · MKV Remux" : ("Live Transcode · " + (reqHeight || 1080) + "p");
+      videoEl.src = buildPipeStreamURL(startSec, mode, reqHeight, fbSid);
+      videoEl.load();
+      safePlay();
+    }
+
+    var openPromise = new Promise(function (resolve) {
+      ms.addEventListener("sourceopen", function () { resolve(true); }, { once: true });
+    });
+    videoEl.src = objectUrl;
+    videoEl.load();
+
+    var resp;
+    try {
+      resp = await fetch(streamURL, { credentials: "same-origin", signal: abortCtrl.signal });
+    } catch (_) {
+      if (state.aborted || seq !== pState.seekSeq) return;
+      fallbackProgressive();
+      return;
+    }
+    if (state.aborted || seq !== pState.seekSeq) return;
+    if (!resp.ok || !resp.body) {
+      fallbackProgressive();
+      return;
+    }
+
+    var reader = resp.body.getReader();
+    var initChunks = [];
+    var initLen = 0;
+    var resolvedMime = "";
+    var fallbackVideoMime = mode === "transcode"
+      ? 'video/mp4; codecs="avc1.640028"'
+      : ((pState.info && pState.info.video && pState.info.video.mimeCodecs) || 'video/mp4; codecs="avc1.640028"');
+
+    while (!state.aborted && seq === pState.seekSeq) {
+      var step;
+      try {
+        step = await reader.read();
+      } catch (_) {
+        if (!state.aborted) fallbackProgressive();
+        return;
+      }
+      if (step.done) {
+        state.fetchEOF = true;
+        break;
+      }
+      if (step.value && step.value.byteLength > 0) {
+        recordRateBytes(step.value.byteLength);
+        initChunks.push(step.value);
+        initLen += step.value.byteLength;
+        var joined = initChunks.length === 1 ? initChunks[0] : concatChunks(initChunks, initLen);
+        var check = inspectMP4InitCodecs(joined, fallbackVideoMime);
+        if (check.ready) {
+          resolvedMime = check.mime;
+          initChunks.length = 0;
+          initChunks.push(joined);
+          break;
+        }
+      }
+    }
+
+    if (state.aborted || seq !== pState.seekSeq) return;
+    if (!resolvedMime || !MediaSource.isTypeSupported(resolvedMime)) {
+      fallbackProgressive();
+      return;
+    }
+
+    await openPromise;
+    if (state.aborted || seq !== pState.seekSeq || ms.readyState !== "open") return;
+
+    var sb;
+    try {
+      sb = ms.addSourceBuffer(resolvedMime);
+    } catch (_) {
+      fallbackProgressive();
+      return;
+    }
+    state.sb = sb;
+
+    sb.addEventListener("error", function () {
+      if (!state.decodedFirstFrame && !state.aborted) {
+        fallbackProgressive();
+      }
+    });
+
+    sb.addEventListener("updateend", function () {
+      if (state.aborted) return;
+      if (state.lastAttemptLen > 0) {
+        state.appendedBytesTotal += state.lastAttemptLen;
+        state.lastAttemptLen = 0;
+      }
+      var b = videoEl.buffered;
+      if (b && b.length > 0) {
+        var endSec = b.end(b.length - 1);
+        if (endSec > state.appendedMediaSec) state.appendedMediaSec = endSec;
+        if (!state.snappedStart) {
+          state.snappedStart = true;
+          var b0 = b.start(0);
+          if (b0 > 0.02 && videoEl.currentTime < b0) {
+            try { videoEl.currentTime = b0; } catch (_) {}
+          }
+          safePlay();
+        }
+      }
+      pumpMSE(state);
+    });
+
+    for (var i = 0; i < initChunks.length; i++) {
+      state.queue.push(initChunks[i]);
+      state.queuedBytes += initChunks[i].byteLength;
+    }
+    pumpMSE(state);
+    state.pumpTimer = setInterval(function () { pumpMSE(state); }, 350);
+
+    var lastReadAt = Date.now();
+    (async function () {
+      while (!state.aborted && seq === pState.seekSeq && !state.fetchEOF) {
+        var preset = BUFFER_PRESETS[pState.bufferTargetSec] || BUFFER_PRESETS[90];
+        var bInfo = getBufferedAheadInfo();
+        if (bInfo.totalAheadSec >= preset.sec || bInfo.totalAheadBytes >= preset.capBytes) {
+          var needKeepalive = (Date.now() - lastReadAt > 25000) && (bInfo.totalAheadBytes < preset.capBytes + 32 * 1024 * 1024);
+          if (!needKeepalive) {
+            await new Promise(function (r) { setTimeout(r, 220); });
+            continue;
+          }
+        }
+        var step;
+        try {
+          step = await reader.read();
+        } catch (_) {
+          break;
+        }
+        if (state.aborted || seq !== pState.seekSeq) return;
+        lastReadAt = Date.now();
+        if (step.done) {
+          state.fetchEOF = true;
+          pumpMSE(state);
+          break;
+        }
+        if (step.value && step.value.byteLength > 0) {
+          recordRateBytes(step.value.byteLength);
+          state.queue.push(step.value);
+          state.queuedBytes += step.value.byteLength;
+          pumpMSE(state);
+        }
+      }
+    })();
   }
 
   async function cleanupHLS() {
@@ -260,6 +793,7 @@
   }
 
   async function startStreamAt(startSec) {
+    var seq = ++pState.seekSeq;
     spinnerEl.classList.remove("hidden");
     spinnerEl.textContent = "Buffering stream…";
     startSec = Math.max(0, startSec || 0);
@@ -274,7 +808,10 @@
       (pState.audioOrd === 0 || (info.audioTracks && info.audioTracks.length <= 1));
 
     if (canDirectRaw) {
+      cleanupMSE();
       await cleanupHLS();
+      resetStreamTelemetry();
+      pState.activeStreamSid = "";
       pState.isDirectRaw = true;
       pState.baseOffsetSec = 0;
       modeBadgeEl.textContent = "Direct Play · Original";
@@ -296,8 +833,11 @@
 
     // Case 2: Safari / iOS fMP4 HLS session
     if (isAppleSafari) {
+      cleanupMSE();
+      resetStreamTelemetry();
       var prev = pState.hlsSessionId;
       pState.hlsSessionId = "";
+      pState.activeStreamSid = "";
       var hlsRes = await apiFetch("/api/v1/stream/hls", {
         method: "POST",
         json: {
@@ -310,7 +850,9 @@
           prevSession: prev
         }
       });
+      if (seq !== pState.seekSeq) return;
       pState.hlsSessionId = hlsRes.sessionId;
+      pState.activeStreamSid = hlsRes.sessionId;
       modeBadgeEl.textContent = hlsRes.mode === "remux" ? "Direct Stream · HLS Remux" : ("Live Transcode · " + (reqHeight || 1080) + "p");
       videoEl.src = hlsRes.playlistUrl;
       videoEl.load();
@@ -318,18 +860,19 @@
       return;
     }
 
-    // Case 3: Progressive fMP4 pipe (Chrome / Firefox / Edge)
+    // Case 3: High-Capacity MSE fMP4 pipe (Chrome / Firefox / Edge), with progressive fallback
     await cleanupHLS();
-    var streamURL = "/api/v1/stream?id=" + encodeURIComponent(pState.id) +
-      "&ticket=" + encodeURIComponent(pState.ticket) +
-      "&start=" + encodeURIComponent(startSec.toFixed(2)) +
-      "&mode=" + encodeURIComponent(mode) +
-      "&audio=" + encodeURIComponent(pState.audioOrd);
-    if (reqHeight > 0) {
-      streamURL += "&height=" + encodeURIComponent(reqHeight);
+    if (seq !== pState.seekSeq) return;
+    if (window.MediaSource && typeof MediaSource.isTypeSupported === "function") {
+      await startMSEPipe(startSec, mode, reqHeight, seq);
+      return;
     }
+    cleanupMSE();
+    resetStreamTelemetry();
+    var sid = makeStreamSid();
+    pState.activeStreamSid = sid;
     modeBadgeEl.textContent = mode === "remux" ? "Direct Stream · MKV Remux" : ("Live Transcode · " + (reqHeight || 1080) + "p");
-    videoEl.src = streamURL;
+    videoEl.src = buildPipeStreamURL(startSec, mode, reqHeight, sid);
     videoEl.load();
     safePlay();
   }
@@ -355,7 +898,180 @@
       videoEl.currentTime = targetSec;
       return;
     }
+    var rel = targetSec - pState.baseOffsetSec;
+    if (rel >= 0 && videoEl.buffered) {
+      for (var i = 0; i < videoEl.buffered.length; i++) {
+        if (rel >= videoEl.buffered.start(i) && rel + 1.0 <= videoEl.buffered.end(i)) {
+          videoEl.currentTime = rel;
+          renderActiveSubtitleCue();
+          return;
+        }
+      }
+    }
     await startStreamAt(targetSec);
+  }
+
+  /* ---- Live Buffer & Stream Telemetry HUD ---- */
+  function formatRate(bps) {
+    if (!(bps > 0)) return "0.0 MB/s (0 Mbps)";
+    var mBs = bps / 8 / (1024 * 1024);
+    var mbps = bps / 1e6;
+    return mBs.toFixed(1) + " MB/s (" + mbps.toFixed(1) + " Mbps)";
+  }
+
+  function formatMB(bytes) {
+    if (!(bytes > 0)) return "0.0 MB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function setBufferTarget(sec) {
+    if (!BUFFER_PRESETS[sec]) return;
+    pState.bufferTargetSec = sec;
+    if (bufSel) bufSel.value = String(sec);
+    if (hudPresetsEl) {
+      var btns = hudPresetsEl.querySelectorAll("[data-buf]");
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].classList.toggle("active", parseInt(btns[i].getAttribute("data-buf"), 10) === sec);
+      }
+    }
+    if (pState.mse && pState.mse.active && pState.quality === "remux") {
+      modeBadgeEl.textContent = "Direct Stream · " + sec + "s Buffer";
+      pumpMSE(pState.mse);
+    }
+    renderStatsHUD();
+  }
+
+  async function pollServerStreamStats() {
+    if (!pState.statsVisible || !pState.activeStreamSid) return;
+    try {
+      var u = "/api/v1/stream/stats?sid=" + encodeURIComponent(pState.activeStreamSid) +
+        "&id=" + encodeURIComponent(pState.id) +
+        "&ticket=" + encodeURIComponent(pState.ticket);
+      var res = await apiFetch(u);
+      if (res && res.sessionId === pState.activeStreamSid) {
+        pState.serverStats = res;
+        renderStatsHUD();
+      }
+    } catch (_) {}
+  }
+
+  function toggleStatsHUD(force) {
+    pState.statsVisible = typeof force === "boolean" ? force : !pState.statsVisible;
+    if (statsHudEl) statsHudEl.classList.toggle("hidden", !pState.statsVisible);
+    if (statsBtn) statsBtn.classList.toggle("active", pState.statsVisible);
+    if (pState.serverStatsTimer) {
+      clearInterval(pState.serverStatsTimer);
+      pState.serverStatsTimer = null;
+    }
+    if (pState.statsVisible) {
+      renderStatsHUD();
+      pollServerStreamStats();
+      pState.serverStatsTimer = setInterval(pollServerStreamStats, 1500);
+    }
+  }
+
+  function renderStatsHUD() {
+    var info = getBufferedAheadInfo();
+    var fillBps = currentFillRateBps();
+
+    if (pState.isBufferingWait && !spinnerEl.classList.contains("hidden")) {
+      var rateTxt = fillBps > 80000 ? (" · " + (fillBps / 8 / (1024 * 1024)).toFixed(1) + " MB/s") : "";
+      spinnerEl.textContent = "Buffering… " + info.totalAheadSec.toFixed(1) + "s" + rateTxt;
+    }
+
+    if (!pState.statsVisible || !statsHudEl) return;
+
+    var targetSec = isAppleSafari && !pState.isDirectRaw ? 180 : pState.bufferTargetSec;
+    var aheadSec = info.totalAheadSec;
+    var pct = targetSec > 0 ? Math.max(0, Math.min(1000, Math.round((aheadSec / targetSec) * 1000))) : 0;
+    hudMeterEl.value = pct;
+    hudBufMainEl.textContent = "Buffer Ahead: " + aheadSec.toFixed(1) + "s (" + formatMB(info.totalAheadBytes) + ")";
+    hudBufTargetEl.textContent = pState.isDirectRaw
+      ? "Native Range"
+      : ("Target: " + targetSec + "s (" + Math.min(100, Math.round(pct / 10)) + "%)");
+
+    var eofReached = (pState.mse && pState.mse.active && pState.mse.fetchEOF) || (pState.serverStats && pState.serverStats.eof);
+    var stateLabel = "Filling";
+    var tone = "";
+    if (pState.isBufferingWait) {
+      stateLabel = "Rebuffering";
+      tone = "warn";
+    } else if (eofReached) {
+      stateLabel = "Buffered to End";
+      tone = "ok";
+    } else if (aheadSec >= targetSec * 0.9) {
+      stateLabel = "Target Full";
+      tone = "ok";
+    } else if (aheadSec < 5 && !videoEl.paused) {
+      stateLabel = "Low Buffer";
+      tone = "warn";
+    } else if (fillBps < 50000 && aheadSec >= 10) {
+      stateLabel = "Ready";
+      tone = "ok";
+    }
+    hudStateEl.textContent = stateLabel;
+    hudStateEl.className = "phud-pill" + (tone ? " " + tone : "");
+    hudDotEl.className = "phud-dot" + (tone ? " " + tone : "");
+
+    hudRateEl.textContent = formatRate(fillBps);
+    var mediaBps = Math.round(info.bpsBytes * 8);
+    var mediaMbps = (mediaBps / 1e6).toFixed(1) + " Mbps media";
+    if (fillBps > 80000 && mediaBps > 0) {
+      hudRatioEl.textContent = (fillBps / mediaBps).toFixed(1) + "× real-time (" + mediaMbps + ")";
+    } else {
+      hudRatioEl.textContent = mediaMbps + (pState.totalDownloadedBytes > 0 ? (" · " + formatMB(pState.totalDownloadedBytes) + " dl") : "");
+    }
+
+    if (pState.mse && pState.mse.active) {
+      hudClientMemEl.textContent = formatMB(info.sbAheadBytes) + " dec + " + formatMB(info.queueBytes) + " RAM";
+    } else {
+      hudClientMemEl.textContent = formatMB(info.sbAheadBytes) + " (" + info.sbAheadSec.toFixed(1) + "s in player)";
+    }
+
+    var ss = pState.serverStats;
+    if (ss) {
+      var capMB = Math.round((ss.serverBufferCapBytes || (64 * 1024 * 1024)) / (1024 * 1024));
+      if (ss.kind === "hls") {
+        hudServerMemEl.textContent = (ss.aheadSec || 0).toFixed(0) + "s (" + formatMB(ss.serverBufferedBytes) + ")";
+      } else {
+        hudServerMemEl.textContent = formatMB(ss.serverBufferedBytes) + " / " + capMB + " MB" + (ss.eof ? " · EOF" : "");
+      }
+    } else if (pState.isDirectRaw) {
+      hudServerMemEl.textContent = "Direct disk / mount Range";
+    } else {
+      var srvCap = (pState.info && pState.info.serverBufferMB) ? pState.info.serverBufferMB : 64;
+      hudServerMemEl.textContent = srvCap + " MB RAM read-ahead";
+    }
+
+    var v = pState.info && pState.info.video;
+    var engine = (pState.mse && pState.mse.active) ? "MSE" : (isAppleSafari && !pState.isDirectRaw ? "HLS" : (pState.isDirectRaw ? "Direct" : "Pipe"));
+    var vRes = (videoEl.videoWidth && videoEl.videoHeight)
+      ? (videoEl.videoWidth + "×" + videoEl.videoHeight)
+      : (v && v.width ? v.width + "×" + v.height : "");
+    var vCodec = pState.quality !== "remux" ? "H.264" : ((v && v.codec) ? v.codec.toUpperCase() : "");
+    hudCodecEl.textContent = [engine, pState.quality, vRes, vCodec].filter(Boolean).join(" · ");
+
+    var dropped = 0, totalFrames = 0;
+    if (typeof videoEl.getVideoPlaybackQuality === "function") {
+      var q = videoEl.getVideoPlaybackQuality();
+      dropped = q.droppedVideoFrames || 0;
+      totalFrames = q.totalVideoFrames || 0;
+    }
+    hudFramesEl.textContent = dropped + "/" + totalFrames + " drop · " + pState.stallCount + (pState.stallCount === 1 ? " stall" : " stalls");
+
+    var viaTunnel = !!(pState.info && pState.info.viaTunnel) || /\.joshkerr\.com$/i.test(window.location.hostname);
+    if (viaTunnel) {
+      hudRouteEl.textContent = "Cloudflare Tunnel (WAN Hairpin)";
+      if (pState.info && pState.info.lanOrigin) {
+        hudLanLinkEl.href = pState.info.lanOrigin + "/player?id=" + encodeURIComponent(pState.id) + "&t=" + Math.floor(currentMediaTime());
+        hudLanLinkEl.classList.remove("hidden");
+      } else {
+        hudLanLinkEl.classList.add("hidden");
+      }
+    } else {
+      hudRouteEl.textContent = "Direct LAN (" + window.location.host + ")";
+      hudLanLinkEl.classList.add("hidden");
+    }
   }
 
   /* ---- Subtitles (WebVTT & SRT parser + custom cue overlay) ---- */
@@ -469,10 +1185,20 @@
       toggleFullscreen();
     });
 
+    videoEl.addEventListener("loadeddata", function () {
+      if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
+      pState.isBufferingWait = false;
+      spinnerEl.classList.add("hidden");
+      renderStatsHUD();
+    });
+
     videoEl.addEventListener("playing", function () {
+      if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
+      pState.isBufferingWait = false;
       spinnerEl.classList.add("hidden");
       playBtn.textContent = "❚❚ Pause";
       pState.triedTranscodeFallback = false;
+      renderStatsHUD();
       pokeActivity();
     });
 
@@ -480,11 +1206,36 @@
       playBtn.textContent = "▶ Play";
       stageEl.classList.remove("idle");
       if (!videoEl.ended) reportTimeline("paused");
+      renderStatsHUD();
     });
 
     videoEl.addEventListener("waiting", function () {
-      spinnerEl.textContent = "Buffering…";
+      if (!videoEl.paused) {
+        if (!pState.isBufferingWait && videoEl.currentTime > 0.5) {
+          pState.stallCount++;
+          pState.stallStartedAt = Date.now();
+        }
+        pState.isBufferingWait = true;
+      }
+      var bInfo = getBufferedAheadInfo();
+      spinnerEl.textContent = "Buffering… " + bInfo.totalAheadSec.toFixed(1) + "s";
       spinnerEl.classList.remove("hidden");
+      renderStatsHUD();
+    });
+
+    videoEl.addEventListener("progress", function () {
+      if (!(pState.mse && pState.mse.active)) {
+        var b = videoEl.buffered;
+        if (b && b.length > 0) {
+          var end = b.end(b.length - 1);
+          if (end > pState.prevRawBufEnd) {
+            var deltaSec = end - pState.prevRawBufEnd;
+            pState.prevRawBufEnd = end;
+            recordRateBytes(deltaSec * estimatedMediaBytesPerSec());
+          }
+        }
+      }
+      renderStatsHUD();
     });
 
     videoEl.addEventListener("error", function () {
@@ -568,6 +1319,42 @@
       startStreamAt(currentMediaTime());
     });
 
+    if (bufSel) {
+      bufSel.addEventListener("change", function () {
+        setBufferTarget(parseInt(bufSel.value, 10) || 90);
+      });
+    }
+
+    if (statsBtn) {
+      statsBtn.addEventListener("click", function () {
+        toggleStatsHUD();
+      });
+    }
+
+    if (hudCloseBtn) {
+      hudCloseBtn.addEventListener("click", function () {
+        toggleStatsHUD(false);
+      });
+    }
+
+    if (hudPresetsEl) {
+      var pBtns = hudPresetsEl.querySelectorAll("[data-buf]");
+      for (var pi = 0; pi < pBtns.length; pi++) {
+        (function (btn) {
+          btn.addEventListener("click", function () {
+            setBufferTarget(parseInt(btn.getAttribute("data-buf"), 10) || 90);
+          });
+        })(pBtns[pi]);
+      }
+    }
+
+    if (!pState.statsTimer) {
+      pState.statsTimer = setInterval(function () {
+        if (pState.mse && pState.mse.active) pumpMSE(pState.mse);
+        if (pState.statsVisible || pState.isBufferingWait) renderStatsHUD();
+      }, 500);
+    }
+
     subsSel.addEventListener("change", function () {
       selectSubtitleTrack(subsSel.value);
     });
@@ -596,11 +1383,13 @@
 
     document.getElementById("btn-back").addEventListener("click", function () {
       reportTimeline("stopped");
+      cleanupMSE();
       cleanupHLS();
     });
 
     window.addEventListener("pagehide", function () {
       reportTimeline("stopped");
+      cleanupMSE();
       cleanupHLS();
     });
 
@@ -623,6 +1412,9 @@
         ev.preventDefault();
         videoEl.muted = !videoEl.muted;
         muteBtn.textContent = videoEl.muted ? "🔇" : "🔊";
+      } else if (ev.key.toLowerCase() === "i") {
+        ev.preventDefault();
+        toggleStatsHUD();
       }
     });
   }

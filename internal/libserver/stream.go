@@ -9,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,17 +22,25 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	streamTicketTTL      = 6 * time.Hour
 	streamProbeCacheMax  = 512
-	hlsIdleTTL           = 75 * time.Second
+	hlsIdleTTL           = 120 * time.Second
 	hlsReapEvery         = 15 * time.Second
-	hlsMaxLeadSegments   = 18
-	hlsRetainBehindSegs  = 6
+	hlsMaxLeadSegments   = 45 // 180s (3 min) of 4s fMP4 segments pre-buffered on server
+	hlsRetainBehindSegs  = 12 // 48s retained behind playhead for instant rewind
 	hlsMaxActiveSessions = 6
+
+	pipeChunkBytes       = 256 << 10 // 256 KiB per read chunk from ffmpeg stdout
+	pipeMaxChunks        = 256       // 256 * 256 KiB = 64 MiB server RAM read-ahead per stream
+	pipeBufferCapBytes   = pipeChunkBytes * pipeMaxChunks
+	pipeFlushBytes       = 1 << 20 // coalesce HTTP flushes to 1 MiB once streaming starts
+	pipeStatsRetention   = 45 * time.Second
+	pipeMaxSavedSessions = 24
 )
 
 // StreamVideoInfo describes the primary video track for browser capability checks.
@@ -86,6 +96,10 @@ type StreamInfoResponse struct {
 	Container      string                `json:"container"`
 	Size           int64                 `json:"size"`
 	Duration       float64               `json:"duration"`
+	BitrateBps     int64                 `json:"bitrateBps,omitempty"`
+	ServerBufferMB int                   `json:"serverBufferMB,omitempty"`
+	ViaTunnel      bool                  `json:"viaTunnel,omitempty"`
+	LANOrigin      string                `json:"lanOrigin,omitempty"`
 	CanStream      bool                  `json:"canStream"`
 	DirectPlayable bool                  `json:"directPlayable"`
 	Ticket         string                `json:"ticket"`
@@ -93,6 +107,42 @@ type StreamInfoResponse struct {
 	AudioTracks    []StreamAudioTrack    `json:"audioTracks"`
 	Subtitles      []StreamSubtitleTrack `json:"subtitles"`
 	Chapters       []StreamChapter       `json:"chapters"`
+}
+
+// StreamStatsResponse is the /api/v1/stream/stats reply reporting live
+// server-side read-ahead buffer fill and mux throughput for an active session.
+type StreamStatsResponse struct {
+	SessionID            string  `json:"sessionId"`
+	Kind                 string  `json:"kind"` // "pipe" or "hls"
+	Mode                 string  `json:"mode"`
+	ServerBufferedBytes  int64   `json:"serverBufferedBytes"`
+	ServerBufferCapBytes int64   `json:"serverBufferCapBytes"`
+	MuxedBytes           int64   `json:"muxedBytes"`
+	SentBytes            int64   `json:"sentBytes"`
+	MuxRateBps           int64   `json:"muxRateBps"`
+	AheadSegments        int     `json:"aheadSegments,omitempty"`
+	AheadSec             float64 `json:"aheadSec,omitempty"`
+	Paused               bool    `json:"paused,omitempty"`
+	EOF                  bool    `json:"eof"`
+	Active               bool    `json:"active"`
+	UptimeSec            float64 `json:"uptimeSec"`
+}
+
+type pipeChunk struct {
+	data []byte
+}
+
+type pipeSession struct {
+	id             string
+	itemID         string
+	mode           string
+	startedAt      time.Time
+	muxedBytes     atomic.Int64
+	sentBytes      atomic.Int64
+	queuedBytes    atomic.Int64
+	eof            atomic.Bool
+	closed         atomic.Bool
+	finishedUnixNs atomic.Int64
 }
 
 // ---- ffprobe data model -------------------------------------------------
@@ -230,6 +280,7 @@ type streamRuntime struct {
 	probeOrder   []string
 	transcodeSem chan struct{}
 	hlsSessions  map[string]*hlsSession
+	pipeSessions map[string]*pipeSession
 	reaperOnce   sync.Once
 }
 
@@ -239,6 +290,7 @@ func (s *Server) streamState() *streamRuntime {
 			probes:       make(map[string]cachedProbe),
 			transcodeSem: make(chan struct{}, 2),
 			hlsSessions:  make(map[string]*hlsSession),
+			pipeSessions: make(map[string]*pipeSession),
 		}
 		if _, err := rand.Read(st.secret[:]); err != nil {
 			copy(st.secret[:], []byte("prism-fallback-ephemeral-secret!"))
@@ -319,6 +371,8 @@ func (s *Server) handleStreamRoutes(w http.ResponseWriter, r *http.Request, clea
 	switch {
 	case cleanPath == "/api/v1/stream/info":
 		s.handleStreamInfo(w, r)
+	case cleanPath == "/api/v1/stream/stats":
+		s.handleStreamStats(w, r)
 	case cleanPath == "/api/v1/stream/raw":
 		s.handleStreamRaw(w, r)
 	case cleanPath == "/api/v1/stream/subs":
@@ -438,16 +492,20 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	viaTunnel := isProxiedRequest(r)
 	resp := StreamInfoResponse{
-		ID:          itemID,
-		Title:       fi.Title,
-		Container:   ext,
-		Size:        fi.Size,
-		Duration:    float64(fi.Duration) / 1000.0,
-		Ticket:      s.mintStreamTicket(itemID, streamTicketTTL),
-		AudioTracks: []StreamAudioTrack{},
-		Subtitles:   subs,
-		Chapters:    []StreamChapter{},
+		ID:             itemID,
+		Title:          fi.Title,
+		Container:      ext,
+		Size:           fi.Size,
+		Duration:       float64(fi.Duration) / 1000.0,
+		ServerBufferMB: pipeBufferCapBytes >> 20,
+		ViaTunnel:      viaTunnel,
+		LANOrigin:      preferredPrismLANOrigin(),
+		Ticket:         s.mintStreamTicket(itemID, streamTicketTTL),
+		AudioTracks:    []StreamAudioTrack{},
+		Subtitles:      subs,
+		Chapters:       []StreamChapter{},
 	}
 
 	diskStat, statErr := os.Stat(fi.Path)
@@ -458,6 +516,9 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 	hasFF := hasFFmpegTools() && onDisk
 	resp.CanStream = hasFF
 	if !hasFF {
+		if resp.Duration > 0 && resp.Size > 0 {
+			resp.BitrateBps = int64(float64(resp.Size*8) / resp.Duration)
+		}
 		resp.DirectPlayable = browserContainer && (onDisk || (fi.Rclone != "" && s.rclone.available()))
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -472,6 +533,9 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 
 	if d := info.durationSec(); d > 0 {
 		resp.Duration = d
+	}
+	if resp.Duration > 0 && resp.Size > 0 {
+		resp.BitrateBps = int64(float64(resp.Size*8) / resp.Duration)
 	}
 	if v := info.video(); v != nil {
 		dv := v.dolbyVisionProfile()
@@ -675,7 +739,7 @@ func buildLiveStreamArgs(localPath string, info *probeResult, p streamPlanParams
 	}
 
 	if chosenAudio != nil {
-		if (chosenAudio.CodecName == "aac" || chosenAudio.CodecName == "mp3") && chosenAudio.Channels > 0 && chosenAudio.Channels <= 2 {
+		if chosenAudio.CodecName == "aac" && chosenAudio.Channels > 0 && chosenAudio.Channels <= 2 {
 			args = append(args, "-c:a", "copy")
 		} else {
 			args = append(args, "-c:a", "aac", "-b:a", "256k", "-ac", "2", "-af", "aresample=async=1")
@@ -772,28 +836,286 @@ func (s *Server) handleStreamPipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sid := sanitizeStreamSessionID(r.URL.Query().Get("sid"))
+	if sid == "" {
+		var sb [10]byte
+		_, _ = rand.Read(sb[:])
+		sid = hex.EncodeToString(sb[:])
+	}
+	sess := s.registerPipeSession(sid, itemID, effectiveMode)
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Stream-Mode", effectiveMode)
+	w.Header().Set("X-Stream-Session", sid)
 	w.WriteHeader(http.StatusOK)
+
+	sess.muxedBytes.Add(int64(n))
 	if _, err := w.Write(buf[:n]); err != nil {
+		s.finishPipeSession(sess)
 		return
 	}
-	if fl, ok := w.(http.Flusher); ok {
+	sess.sentBytes.Add(int64(n))
+	fl, canFlush := w.(http.Flusher)
+	if canFlush {
 		fl.Flush()
 	}
+	if readErr != nil {
+		if errors.Is(readErr, io.EOF) {
+			sess.eof.Store(true)
+		}
+		s.finishPipeSession(sess)
+		return
+	}
 
-	for readErr == nil {
-		n, readErr = stdout.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
+	pipeCtx, cancelPipe := context.WithCancel(r.Context())
+	ch := make(chan pipeChunk, pipeMaxChunks)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		defer close(ch)
+		for {
+			chunkBuf := make([]byte, pipeChunkBytes)
+			rn, rerr := stdout.Read(chunkBuf)
+			if rn > 0 {
+				clen := int64(rn)
+				sess.muxedBytes.Add(clen)
+				sess.queuedBytes.Add(clen)
+				select {
+				case ch <- pipeChunk{data: chunkBuf[:rn]}:
+				case <-pipeCtx.Done():
+					sess.queuedBytes.Add(-clen)
+					return
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					sess.eof.Store(true)
+				}
 				return
 			}
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush()
+		}
+	}()
+
+	var unflushed int64
+	for pkt := range ch {
+		clen := int64(len(pkt.data))
+		sess.queuedBytes.Add(-clen)
+		if _, werr := w.Write(pkt.data); werr != nil {
+			break
+		}
+		sess.sentBytes.Add(clen)
+		unflushed += clen
+		if canFlush && (unflushed >= pipeFlushBytes || len(ch) == 0) {
+			fl.Flush()
+			unflushed = 0
+		}
+	}
+	if canFlush && unflushed > 0 {
+		fl.Flush()
+	}
+	cancelPipe()
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	<-readerDone
+	s.finishPipeSession(sess)
+}
+
+func preferredPrismLANOrigin() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	best := ""
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP.To4() == nil {
+				continue
+			}
+			ip := ipNet.IP.String()
+			if strings.HasPrefix(ip, "192.168.") || strings.HasPrefix(ip, "10.") {
+				return "http://" + ip + DefaultListen
+			}
+			if best == "" && !strings.HasPrefix(ip, "172.17.") && !strings.HasPrefix(ip, "169.254.") {
+				best = ip
 			}
 		}
 	}
+	if best == "" {
+		return ""
+	}
+	return "http://" + best + DefaultListen
+}
+
+func sanitizeStreamSessionID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 6 || len(raw) > 48 {
+		return ""
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return raw
+}
+
+func (s *Server) registerPipeSession(sid, itemID, mode string) *pipeSession {
+	rt := s.streamState()
+	now := time.Now()
+	sess := &pipeSession{
+		id:        sid,
+		itemID:    itemID,
+		mode:      mode,
+		startedAt: now,
+	}
+	rt.mu.Lock()
+	for id, old := range rt.pipeSessions {
+		if old.closed.Load() {
+			fin := old.finishedUnixNs.Load()
+			if fin > 0 && now.Sub(time.Unix(0, fin)) > pipeStatsRetention {
+				delete(rt.pipeSessions, id)
+			}
+		}
+	}
+	if len(rt.pipeSessions) >= pipeMaxSavedSessions {
+		for id, old := range rt.pipeSessions {
+			if old.closed.Load() {
+				delete(rt.pipeSessions, id)
+				if len(rt.pipeSessions) < pipeMaxSavedSessions {
+					break
+				}
+			}
+		}
+	}
+	rt.pipeSessions[sid] = sess
+	rt.mu.Unlock()
+	return sess
+}
+
+func (s *Server) finishPipeSession(sess *pipeSession) {
+	if sess == nil {
+		return
+	}
+	sess.queuedBytes.Store(0)
+	sess.finishedUnixNs.Store(time.Now().UnixNano())
+	sess.closed.Store(true)
+}
+
+func (s *Server) handleStreamStats(w http.ResponseWriter, r *http.Request) {
+	if !allowMethods(w, r, http.MethodGet) {
+		return
+	}
+	sid := sanitizeStreamSessionID(r.URL.Query().Get("sid"))
+	if sid == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing sid"})
+		return
+	}
+
+	rt := s.streamState()
+	rt.mu.Lock()
+	ps := rt.pipeSessions[sid]
+	hs := rt.hlsSessions[sid]
+	rt.mu.Unlock()
+
+	if ps != nil {
+		if !s.authorizedForStream(r, ps.itemID) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		closed := ps.closed.Load()
+		endTime := time.Now()
+		if closed {
+			if fin := ps.finishedUnixNs.Load(); fin > 0 {
+				endTime = time.Unix(0, fin)
+			}
+		}
+		uptime := endTime.Sub(ps.startedAt).Seconds()
+		muxed := ps.muxedBytes.Load()
+		var muxRate int64
+		if uptime > 0.05 {
+			muxRate = int64(float64(muxed*8) / uptime)
+		}
+		writeJSON(w, http.StatusOK, StreamStatsResponse{
+			SessionID:            ps.id,
+			Kind:                 "pipe",
+			Mode:                 ps.mode,
+			ServerBufferedBytes:  max(0, ps.queuedBytes.Load()),
+			ServerBufferCapBytes: pipeBufferCapBytes,
+			MuxedBytes:           muxed,
+			SentBytes:            ps.sentBytes.Load(),
+			MuxRateBps:           muxRate,
+			EOF:                  ps.eof.Load(),
+			Active:               !closed,
+			UptimeSec:            uptime,
+		})
+		return
+	}
+
+	if hs != nil {
+		if !s.authorizedForStream(r, hs.itemID) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		hs.mu.Lock()
+		lastSeg := hs.lastSeg
+		paused := hs.paused
+		done := hs.done
+		mode := hs.mode
+		dir := hs.dir
+		hs.mu.Unlock()
+
+		var aheadBytes int64
+		var totalBytes int64
+		maxSeg := lastSeg
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				m := hlsSegIndexPattern.FindStringSubmatch(e.Name())
+				if m == nil {
+					continue
+				}
+				idx, _ := strconv.Atoi(m[1])
+				if idx > maxSeg {
+					maxSeg = idx
+				}
+				if fi, err := e.Info(); err == nil {
+					totalBytes += fi.Size()
+					if idx >= lastSeg {
+						aheadBytes += fi.Size()
+					}
+				}
+			}
+		}
+		aheadSegs := max(0, maxSeg-lastSeg)
+		writeJSON(w, http.StatusOK, StreamStatsResponse{
+			SessionID:            hs.id,
+			Kind:                 "hls",
+			Mode:                 mode,
+			ServerBufferedBytes:  aheadBytes,
+			ServerBufferCapBytes: pipeBufferCapBytes,
+			MuxedBytes:           totalBytes,
+			AheadSegments:        aheadSegs,
+			AheadSec:             float64(aheadSegs * 4),
+			Paused:               paused,
+			EOF:                  done,
+			Active:               !done,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 }
 
 // ---- Safari / iOS fMP4 HLS sessions -------------------------------------
