@@ -102,8 +102,44 @@
     stallStartedAt: 0,
     isBufferingWait: false,
     wantAutoPlay: true,
-    autoMutedFallback: false
+    autoMutedFallback: false,
+    sessionDecodedFrames: false,
+    mseReconnectTries: 0,
+    netErrorRetries: 0,
+    lastReconnectPos: -1,
+    reconnectTimer: null
   };
+
+  function ticketExpiringSoon(ticket) {
+    if (!ticket) return false;
+    var dot = String(ticket).indexOf(".");
+    if (dot <= 0) return false;
+    var exp = parseInt(String(ticket).slice(0, dot), 10);
+    return isFinite(exp) && exp > 0 && (Date.now() / 1000 > exp - 600);
+  }
+
+  async function refreshTicketIfNeeded() {
+    if (!pState.ticket || !ticketExpiringSoon(pState.ticket)) return;
+    try {
+      var fresh = await apiFetch("/api/v1/stream/info?id=" + encodeURIComponent(pState.id));
+      if (fresh && fresh.ticket) {
+        pState.ticket = fresh.ticket;
+        if (pState.info) pState.info.ticket = fresh.ticket;
+      }
+    } catch (_) {}
+  }
+
+  function scheduleStreamReconnect(resumePos, isMSE) {
+    if (pState.reconnectTimer) clearTimeout(pState.reconnectTimer);
+    var attempt = isMSE ? ++pState.mseReconnectTries : ++pState.netErrorRetries;
+    var delayMs = attempt <= 1 ? 0 : Math.min(6000, 750 * Math.pow(2, attempt - 2));
+    pState.lastReconnectPos = resumePos;
+    pState.reconnectTimer = setTimeout(async function () {
+      pState.reconnectTimer = null;
+      await refreshTicketIfNeeded();
+      startStreamAt(resumePos);
+    }, delayMs);
+  }
 
   function parseQuery() {
     var params = new URLSearchParams(window.location.search);
@@ -551,9 +587,32 @@
     }
 
     if (!state.queue.length) {
-      if (state.fetchEOF && ms.readyState === "open" && !sb.updating && !state.endedStream) {
-        state.endedStream = true;
-        try { ms.endOfStream(); } catch (_) {}
+      if (state.readerDone && ms.readyState === "open" && !sb.updating && !state.endedStream) {
+        var b = videoEl.buffered;
+        var localEnd = (b && b.length > 0) ? b.end(b.length - 1) : state.appendedMediaSec;
+        var exactEndSec = pState.baseOffsetSec + localEnd;
+        var dur = totalDuration();
+        var hitTrueEnd = (dur > 0 && exactEndSec >= dur - 5) ||
+          (!state.readError && !(dur > 0)) ||
+          (!state.readError && pState.lastReconnectPos >= 0 && exactEndSec <= pState.lastReconnectPos + 3 && localEnd < 4);
+        if (hitTrueEnd) {
+          state.fetchEOF = true;
+          state.endedStream = true;
+          try { ms.endOfStream(); } catch (_) {}
+        } else {
+          state.streamDropped = true;
+          var ahead = getBufferedAheadInfo();
+          if (!videoEl.paused && (ahead.sbAheadSec <= 2.5 || pState.isBufferingWait) && !state.reconnecting) {
+            if (pState.mseReconnectTries < 5) {
+              state.reconnecting = true;
+              scheduleStreamReconnect(Math.max(0, currentMediaTime()), true);
+            } else if (!state.endedStream) {
+              state.endedStream = true;
+              spinnerEl.textContent = "Connection interrupted — press Play or scrub to resume.";
+              spinnerEl.classList.remove("hidden");
+            }
+          }
+        }
       }
       return;
     }
@@ -621,6 +680,10 @@
       decodedFirstFrame: false,
       quotaHit: false,
       fetchEOF: false,
+      readerDone: false,
+      readError: false,
+      streamDropped: false,
+      reconnecting: false,
       endedStream: false,
       pumpTimer: null
     };
@@ -764,12 +827,17 @@
         try {
           step = await reader.read();
         } catch (_) {
+          if (!state.aborted && seq === pState.seekSeq) {
+            state.readError = true;
+            state.readerDone = true;
+            pumpMSE(state);
+          }
           break;
         }
         if (state.aborted || seq !== pState.seekSeq) return;
         lastReadAt = Date.now();
         if (step.done) {
-          state.fetchEOF = true;
+          state.readerDone = true;
           pumpMSE(state);
           break;
         }
@@ -796,8 +864,13 @@
   }
 
   async function startStreamAt(startSec) {
+    if (pState.reconnectTimer) {
+      clearTimeout(pState.reconnectTimer);
+      pState.reconnectTimer = null;
+    }
     var seq = ++pState.seekSeq;
     pState.wantAutoPlay = true;
+    pState.sessionDecodedFrames = false;
     spinnerEl.classList.remove("hidden");
     spinnerEl.textContent = "Buffering stream…";
     startSec = Math.max(0, startSec || 0);
@@ -921,6 +994,9 @@
   }
 
   async function seekTo(targetSec) {
+    pState.mseReconnectTries = 0;
+    pState.netErrorRetries = 0;
+    pState.lastReconnectPos = -1;
     var dur = totalDuration();
     if (dur > 0) {
       targetSec = Math.max(0, Math.min(dur - 1, targetSec));
@@ -1219,6 +1295,7 @@
     });
 
     videoEl.addEventListener("loadeddata", function () {
+      pState.sessionDecodedFrames = true;
       if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
       pState.isBufferingWait = false;
       spinnerEl.classList.add("hidden");
@@ -1232,6 +1309,8 @@
 
     videoEl.addEventListener("playing", function () {
       pState.wantAutoPlay = false;
+      pState.sessionDecodedFrames = true;
+      pState.netErrorRetries = 0;
       if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
       pState.isBufferingWait = false;
       spinnerEl.classList.add("hidden");
@@ -1248,6 +1327,12 @@
       renderStatsHUD();
     });
 
+    videoEl.addEventListener("play", function () {
+      if (pState.mse && pState.mse.active && pState.mse.readerDone) {
+        pumpMSE(pState.mse);
+      }
+    });
+
     videoEl.addEventListener("waiting", function () {
       if (!videoEl.paused) {
         if (!pState.isBufferingWait && videoEl.currentTime > 0.5) {
@@ -1255,6 +1340,9 @@
           pState.stallStartedAt = Date.now();
         }
         pState.isBufferingWait = true;
+        if (pState.mse && pState.mse.active && pState.mse.readerDone) {
+          pumpMSE(pState.mse);
+        }
       }
       var bInfo = getBufferedAheadInfo();
       spinnerEl.textContent = "Buffering… " + bInfo.totalAheadSec.toFixed(1) + "s";
@@ -1278,12 +1366,20 @@
     });
 
     videoEl.addEventListener("error", function () {
-      if (pState.quality === "remux" && !pState.triedTranscodeFallback && pState.info && pState.info.canStream) {
+      var code = videoEl.error ? videoEl.error.code : 0;
+      var resumePos = Math.max(0, currentMediaTime());
+      if ((code === 2 || pState.sessionDecodedFrames) && pState.netErrorRetries < 4) {
+        spinnerEl.textContent = "Reconnecting stream…";
+        spinnerEl.classList.remove("hidden");
+        scheduleStreamReconnect(resumePos, false);
+        return;
+      }
+      if (!pState.sessionDecodedFrames && pState.quality === "remux" && !pState.triedTranscodeFallback && pState.info && pState.info.canStream) {
         pState.triedTranscodeFallback = true;
         pState.quality = "1080";
         qualSel.value = "1080";
         showToast("Switching to Live H.264 Transcode for browser compatibility…");
-        startStreamAt(currentMediaTime());
+        startStreamAt(resumePos);
         return;
       }
       spinnerEl.textContent = "Stream playback error.";
@@ -1292,6 +1388,10 @@
 
     videoEl.addEventListener("timeupdate", function () {
       var cur = currentMediaTime();
+      if (pState.mseReconnectTries > 0 && pState.lastReconnectPos >= 0 && cur > pState.lastReconnectPos + 5) {
+        pState.mseReconnectTries = 0;
+        pState.lastReconnectPos = -1;
+      }
       var dur = totalDuration();
       timeCurEl.textContent = fmtClock(cur);
       if (dur > 0) {
