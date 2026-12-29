@@ -152,7 +152,7 @@ gui-dev:
 # Build the native GUI binary for the current platform.
 gui-build:
 	@echo "Building GoplexCLI desktop app v$(VERSION) (build $(BUILD))..."
-	@cd gui && wails build -m -nosyncgomod $(GUI_TAGS) -ldflags "-X main.version=$(VERSION) -X main.build=$(BUILD)"
+	@cd gui && wails build -clean -m -nosyncgomod $(GUI_TAGS) -ldflags "-X main.version=$(VERSION) -X main.build=$(BUILD)"
 	@echo "Build complete: ./gui/build/bin/"
 
 # Install the icon-enabled desktop GUI. On Windows this installs per-user under
@@ -166,9 +166,16 @@ else
 	@if [ "$$(uname)" = "Darwin" ]; then \
 		rm -rf /Applications/goplexcli-gui.app; \
 		ditto gui/build/bin/goplexcli-gui.app /Applications/goplexcli-gui.app; \
+		mv /Applications/goplexcli-gui.app/Contents/Resources/iconfile.icns /Applications/goplexcli-gui.app/Contents/Resources/icon-$(BUILD).icns; \
+		plutil -replace CFBundleIconFile -string "icon-$(BUILD)" /Applications/goplexcli-gui.app/Contents/Info.plist; \
+		plutil -replace CFBundleName -string "Prism" /Applications/goplexcli-gui.app/Contents/Info.plist; \
+		plutil -replace CFBundleDisplayName -string "Prism" /Applications/goplexcli-gui.app/Contents/Info.plist; \
+		plutil -replace CFBundleShortVersionString -string "$(VERSION)" /Applications/goplexcli-gui.app/Contents/Info.plist; \
+		plutil -replace CFBundleVersion -string "$(VERSION).$(BUILD)" /Applications/goplexcli-gui.app/Contents/Info.plist; \
+		codesign --force --deep --sign - /Applications/goplexcli-gui.app; \
 		touch /Applications/goplexcli-gui.app; \
-		/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/goplexcli-gui.app; \
-		killall Dock 2>/dev/null || true; \
+		/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted /Applications/goplexcli-gui.app; \
+		killall Dock Finder 2>/dev/null || true; \
 		echo "Installed to /Applications/goplexcli-gui.app"; \
 	else \
 		sh scripts/install-gui-linux.sh gui/build/bin/goplexcli-gui gui/build/appicon.png; \
