@@ -2,6 +2,7 @@ package libserver
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -11,6 +12,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,6 +244,18 @@ func TestMKVLiveRemuxHLSAndSubtitles(t *testing.T) {
 		t.Fatalf("unexpected pipe StreamStatsResponse: %+v (len=%d)", stOut, len(fmp4))
 	}
 
+	// 2b. ts=copy stream advertises X-Stream-Timebase: copy for seamless MSE continuation.
+	resp, copyBytes := get(t, srv.URL+"/api/v1/stream?id="+itemID+"&ticket="+info.Ticket+"&mode=remux&ts=copy")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("copyts fMP4 stream = %d: %s", resp.StatusCode, copyBytes)
+	}
+	if tb := resp.Header.Get("X-Stream-Timebase"); tb != "copy" {
+		t.Fatalf("X-Stream-Timebase = %q, want copy", tb)
+	}
+	if !bytes.Contains(copyBytes, []byte("ftyp")) || !bytes.Contains(copyBytes, []byte("moof")) {
+		t.Fatalf("copyts stream missing fMP4 boxes (%d bytes)", len(copyBytes))
+	}
+
 	// 3. Embedded subtitle track extracts to WebVTT via ticket.
 	subStreamIdx := info.Subtitles[0].StreamIndex
 	resp, vtt := get(t, srv.URL+"/api/v1/stream/subs?id="+itemID+"&ticket="+info.Ticket+"&s="+itoaTest(subStreamIdx))
@@ -277,6 +292,167 @@ func TestMKVLiveRemuxHLSAndSubtitles(t *testing.T) {
 		t.Fatal(err)
 	}
 	delResp.Body.Close()
+}
+
+func TestTailBuffer(t *testing.T) {
+	tb := &tailBuffer{max: 8}
+	_, _ = tb.Write([]byte("abcd"))
+	_, _ = tb.Write([]byte("efghij"))
+	if got := tb.String(); got != "cdefghij" {
+		t.Fatalf("tailBuffer = %q, want cdefghij", got)
+	}
+	_, _ = tb.Write([]byte("0123456789"))
+	if got := tb.String(); got != "23456789" {
+		t.Fatalf("tailBuffer overwrite = %q, want 23456789", got)
+	}
+}
+
+func TestPrismLANAutoRedirectAndSignedHandoff(t *testing.T) {
+	addr := netip.MustParseAddr("136.25.198.15")
+	publicIPMu.Lock()
+	origCached := publicIPCached
+	origChecked := publicIPChecked
+	origInFlight := publicIPInFlight
+	origFn := fetchPublicIPFunc
+	publicIPCached = addr
+	publicIPChecked = time.Now()
+	publicIPInFlight = false
+	fetchPublicIPFunc = func(context.Context) (netip.Addr, error) { return addr, nil }
+	publicIPMu.Unlock()
+	t.Cleanup(func() {
+		publicIPMu.Lock()
+		publicIPCached = origCached
+		publicIPChecked = origChecked
+		publicIPInFlight = origInFlight
+		fetchPublicIPFunc = origFn
+		publicIPMu.Unlock()
+	})
+
+	if preferredPrismLANOrigin() == "" {
+		t.Skip("no non-loopback LAN IP available on test host")
+	}
+
+	dir := t.TempDir()
+	res := &fakeResolver{items: map[string]FileInfo{}}
+	s := New(res, Options{Token: "secret-tok", ImageCacheDir: filepath.Join(dir, "imgs")})
+
+	// 1. Unauthenticated proxied request fails closed (401) and does not leak LAN origin.
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqUnauth.Header.Set("Cf-Ray", "abc-DFW")
+	reqUnauth.Header.Set("Cf-Connecting-Ip", "136.25.198.15")
+	wUnauth := httptest.NewRecorder()
+	s.ServeHTTP(wUnauth, reqUnauth)
+	if wUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth tunnel got %d, want 401", wUnauth.Code)
+	}
+
+	// 2. Authorized proxied request from different WAN IP stays on Cloudflare.
+	reqAway := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqAway.Header.Set("X-Plex-Token", "secret-tok")
+	reqAway.Header.Set("Cf-Ray", "abc-DFW")
+	reqAway.Header.Set("Cf-Connecting-Ip", "198.51.100.77")
+	wAway := httptest.NewRecorder()
+	s.ServeHTTP(wAway, reqAway)
+	if wAway.Code != http.StatusOK {
+		t.Fatalf("away tunnel got %d, want 200", wAway.Code)
+	}
+
+	// 3. Authorized proxied request with ?nolan=1 opts out cleanly.
+	reqOptOut := httptest.NewRequest(http.MethodGet, "/?nolan=1", nil)
+	reqOptOut.Header.Set("X-Plex-Token", "secret-tok")
+	reqOptOut.Header.Set("Cf-Ray", "abc-DFW")
+	reqOptOut.Header.Set("Cf-Connecting-Ip", "136.25.198.15")
+	wOptOut := httptest.NewRecorder()
+	s.ServeHTTP(wOptOut, reqOptOut)
+	if wOptOut.Code != http.StatusOK {
+		t.Fatalf("nolan=1 got %d, want 200", wOptOut.Code)
+	}
+
+	// 4. Authorized proxied request from SAME WAN IP redirects to /web/lan-handoff on LAN.
+	reqHome := httptest.NewRequest(http.MethodGet, "/player?id=abc123&t=42", nil)
+	reqHome.Header.Set("X-Plex-Token", "secret-tok")
+	reqHome.Header.Set("Cf-Ray", "abc-DFW")
+	reqHome.Header.Set("Cf-Connecting-Ip", "136.25.198.15")
+	wHome := httptest.NewRecorder()
+	s.ServeHTTP(wHome, reqHome)
+	if wHome.Code != http.StatusFound {
+		t.Fatalf("same-LAN tunnel got %d, want 302", wHome.Code)
+	}
+	loc := wHome.Header().Get("Location")
+	u, err := url.Parse(loc)
+	if err != nil || u.Path != "/web/lan-handoff" || u.Query().Get("tok") == "" {
+		t.Fatalf("unexpected handoff Location: %q", loc)
+	}
+	if gotNext := u.Query().Get("next"); gotNext != "/player?id=abc123&t=42" {
+		t.Fatalf("unexpected next=%q", gotNext)
+	}
+
+	// 5. Handoff refuses proxied and public-IP sockets.
+	reqProxied := httptest.NewRequest(http.MethodGet, u.RequestURI(), nil)
+	reqProxied.RemoteAddr = "127.0.0.1:50000"
+	reqProxied.Header.Set("Cf-Ray", "abc-DFW")
+	wProxied := httptest.NewRecorder()
+	s.ServeHTTP(wProxied, reqProxied)
+	if wProxied.Code != http.StatusForbidden {
+		t.Fatalf("proxied handoff got %d, want 403", wProxied.Code)
+	}
+
+	// 6. Direct LAN handoff sets HttpOnly cookie, redirects to next, and consumes one-time token.
+	reqLAN := httptest.NewRequest(http.MethodGet, loc, nil)
+	reqLAN.RemoteAddr = "192.168.0.42:50001"
+	wLAN := httptest.NewRecorder()
+	s.ServeHTTP(wLAN, reqLAN)
+	if wLAN.Code != http.StatusFound || wLAN.Header().Get("Location") != "/player?id=abc123&t=42" {
+		t.Fatalf("LAN handoff got %d Location=%q", wLAN.Code, wLAN.Header().Get("Location"))
+	}
+	var sessCookie *http.Cookie
+	for _, c := range wLAN.Result().Cookies() {
+		if c.Name == lanSessionCookieName {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil || !sessCookie.HttpOnly || sessCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("missing or insecure prism LAN session cookie: %+v", sessCookie)
+	}
+
+	// 7. Replaying one-time token does not mint a new cookie.
+	reqReplay := httptest.NewRequest(http.MethodGet, loc, nil)
+	reqReplay.RemoteAddr = "192.168.0.42:50002"
+	wReplay := httptest.NewRecorder()
+	s.ServeHTTP(wReplay, reqReplay)
+	for _, c := range wReplay.Result().Cookies() {
+		if c.Name == lanSessionCookieName {
+			t.Fatalf("replayed one-time token minted second cookie")
+		}
+	}
+
+	// 8. LAN session cookie authenticates direct LAN requests (even when Token is configured!),
+	//    but is rejected over Cloudflare Tunnel.
+	reqAuthLAN := httptest.NewRequest(http.MethodGet, "http://"+u.Host+"/library/sections", nil)
+	reqAuthLAN.RemoteAddr = "192.168.0.42:50003"
+	reqAuthLAN.AddCookie(sessCookie)
+	wAuthLAN := httptest.NewRecorder()
+	s.ServeHTTP(wAuthLAN, reqAuthLAN)
+	if wAuthLAN.Code != http.StatusOK {
+		t.Fatalf("LAN session cookie request got %d, want 200", wAuthLAN.Code)
+	}
+
+	reqAuthTunnel := httptest.NewRequest(http.MethodGet, "/library/sections", nil)
+	reqAuthTunnel.RemoteAddr = "127.0.0.1:50004"
+	reqAuthTunnel.Header.Set("Cf-Ray", "abc-DFW")
+	reqAuthTunnel.AddCookie(sessCookie)
+	wAuthTunnel := httptest.NewRecorder()
+	s.ServeHTTP(wAuthTunnel, reqAuthTunnel)
+	if wAuthTunnel.Code != http.StatusUnauthorized {
+		t.Fatalf("LAN cookie over tunnel got %d, want 401", wAuthTunnel.Code)
+	}
+
+	// 9. Sanitizer rejects open redirects.
+	for _, bad := range []string{"https://evil.com/", "//evil.com/player", "/api/v1/browse", "/player\r\nX: 1"} {
+		if got := sanitizePrismLANNextPath(bad); got != "/" {
+			t.Errorf("sanitizePrismLANNextPath(%q) = %q, want /", bad, got)
+		}
+	}
 }
 
 func itoaTest(n int) string {

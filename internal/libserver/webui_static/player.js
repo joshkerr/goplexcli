@@ -59,9 +59,11 @@
     90:  { sec: 90,  capBytes: 224 * 1024 * 1024 },
     180: { sec: 180, capBytes: 384 * 1024 * 1024 }
   };
-  var SB_MAX_AHEAD_SEC = 75;
-  var SB_MAX_AHEAD_BYTES = 95 * 1024 * 1024;
-  var SB_KEEP_BEHIND_SEC = 28;
+  var SB_MAX_AHEAD_SEC = 48;
+  var SB_MAX_AHEAD_BYTES = 64 * 1024 * 1024;
+  var SB_KEEP_BEHIND_SEC = 20;
+  var SB_MIN_KEEP_BEHIND_SEC = 14;
+  var SB_APPEND_BATCH_BYTES = 1024 * 1024;
 
   var ua = navigator.userAgent || "";
   var isAppleSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
@@ -101,6 +103,8 @@
     stallCount: 0,
     stallStartedAt: 0,
     isBufferingWait: false,
+    waitOverlayTimer: null,
+    waitStartMediaTime: -1,
     wantAutoPlay: true,
     autoMutedFallback: false,
     sessionDecodedFrames: false,
@@ -414,11 +418,23 @@
     }
     var bpsBytes = Math.max(64000, estimatedMediaBytesPerSec());
     var sbAheadBytes = sbAheadSec * bpsBytes;
+    var sbTotalBytes = sbAheadBytes;
+    if (pState.mse && pState.mse.active && pState.mse.appendLog && pState.mse.appendLog.length > 0) {
+      var sum = 0;
+      for (var li = 0; li < pState.mse.appendLog.length; li++) sum += pState.mse.appendLog[li].bytes;
+      sbTotalBytes = Math.max(sum, sbAheadBytes);
+      if (b && b.length > 0) {
+        var span = Math.max(0.5, b.end(b.length - 1) - b.start(0));
+        var aheadFrac = Math.max(0, Math.min(1, sbAheadSec / span));
+        sbAheadBytes = Math.max(sbAheadBytes, sum * aheadFrac);
+      }
+    }
     var queueBytes = (pState.mse && pState.mse.active) ? pState.mse.queuedBytes : 0;
     var queueSec = queueBytes / bpsBytes;
     return {
       sbAheadSec: sbAheadSec,
       sbAheadBytes: sbAheadBytes,
+      sbTotalBytes: sbTotalBytes,
       queueBytes: queueBytes,
       queueSec: queueSec,
       totalAheadSec: sbAheadSec + queueSec,
@@ -426,6 +442,34 @@
       rawEnd: rawEnd,
       bpsBytes: bpsBytes
     };
+  }
+
+  function tryJumpBufferedGap(v, maxEdgeDist) {
+    var b = v && v.buffered;
+    if (!b || b.length === 0 || !isFinite(v.currentTime)) return false;
+    var vt = v.currentTime;
+    if (vt < b.start(0) && (b.start(0) - vt) <= 1.5 && (b.end(0) - b.start(0)) >= 0.2) {
+      try { v.currentTime = b.start(0) + 0.02; return true; } catch (_) { return false; }
+    }
+    var edge = maxEdgeDist !== undefined ? maxEdgeDist : 0.35;
+    for (var i = 0; i < b.length - 1; i++) {
+      var curEnd = b.end(i);
+      var nextStart = b.start(i + 1);
+      var nextEnd = b.end(i + 1);
+      if (vt >= curEnd - edge && vt < nextStart && (nextStart - vt) <= 1.5 && (nextEnd - nextStart) >= 0.2) {
+        try { v.currentTime = nextStart + 0.02; return true; } catch (_) { return false; }
+      }
+    }
+    return false;
+  }
+
+  function clearWaitOverlay() {
+    if (pState.waitOverlayTimer) {
+      clearTimeout(pState.waitOverlayTimer);
+      pState.waitOverlayTimer = null;
+    }
+    pState.isBufferingWait = false;
+    pState.waitStartMediaTime = -1;
   }
 
   function ascii4(u8, off) {
@@ -568,6 +612,153 @@
     }
   }
 
+  function runMSEReaderLoop(state, reader, seq) {
+    var lastReadAt = Date.now();
+    (async function () {
+      while (!state.aborted && seq === pState.seekSeq && !state.fetchEOF) {
+        var preset = BUFFER_PRESETS[pState.bufferTargetSec] || BUFFER_PRESETS[90];
+        var bInfo = getBufferedAheadInfo();
+        if (bInfo.totalAheadSec >= preset.sec || bInfo.totalAheadBytes >= preset.capBytes) {
+          var needKeepalive = (Date.now() - lastReadAt > 15000) && (bInfo.totalAheadBytes < preset.capBytes + 32 * 1024 * 1024);
+          if (!needKeepalive) {
+            await new Promise(function (r) { setTimeout(r, 220); });
+            continue;
+          }
+        }
+        var step;
+        try {
+          step = await reader.read();
+        } catch (_) {
+          if (!state.aborted && seq === pState.seekSeq) {
+            state.readError = true;
+            state.readerDone = true;
+            pumpMSE(state);
+          }
+          break;
+        }
+        if (state.aborted || seq !== pState.seekSeq) return;
+        lastReadAt = Date.now();
+        if (step.done) {
+          state.readerDone = true;
+          pumpMSE(state);
+          break;
+        }
+        if (step.value && step.value.byteLength > 0) {
+          recordRateBytes(step.value.byteLength);
+          state.queue.push(step.value);
+          state.queuedBytes += step.value.byteLength;
+          pumpMSE(state);
+        }
+      }
+    })();
+  }
+
+  async function continueMSEPipe(state) {
+    if (!state || !state.active || state.aborted || state.continuing || !state.useMediaTime) return;
+    var seq = state.seq;
+    var attempt = ++state.contTries;
+    state.continuing = true;
+    state.readerDone = false;
+    state.readError = false;
+    state.streamDropped = false;
+
+    var delayMs = attempt <= 1 ? 0 : Math.min(4000, 500 * Math.pow(2, attempt - 2));
+    if (delayMs > 0) {
+      await new Promise(function (r) { setTimeout(r, delayMs); });
+      if (state.aborted || seq !== pState.seekSeq) return;
+    }
+
+    await refreshTicketIfNeeded();
+    if (state.aborted || seq !== pState.seekSeq) return;
+
+    var vt = isFinite(videoEl.currentTime) ? Math.max(0, videoEl.currentTime) : 0;
+    var b = videoEl.buffered;
+    var localEnd = (b && b.length > 0) ? b.end(b.length - 1) : state.lastBufferedEnd;
+    var resumeSec = Math.max(0, localEnd - 4.0);
+    if (vt > 0 && localEnd - vt > 6.0) {
+      resumeSec = Math.max(vt + 1.0, resumeSec);
+    }
+    state.lastSpliceSec = localEnd;
+
+    var newSid = makeStreamSid();
+    var url = buildPipeStreamURL(resumeSec, state.mode, state.reqHeight, newSid, true);
+    var resp;
+    try {
+      resp = await fetch(url, { credentials: "same-origin", signal: state.abortCtrl.signal });
+    } catch (_) {
+      if (state.aborted || seq !== pState.seekSeq) return;
+      state.continuing = false;
+      state.readError = true;
+      state.readerDone = true;
+      pumpMSE(state);
+      return;
+    }
+    if (state.aborted || seq !== pState.seekSeq) return;
+    if (!resp.ok || !resp.body || resp.headers.get("X-Stream-Timebase") !== "copy") {
+      state.continuing = false;
+      state.readError = true;
+      state.readerDone = true;
+      pumpMSE(state);
+      return;
+    }
+
+    var reader = resp.body.getReader();
+    var initChunks = [];
+    var initLen = 0;
+    var ready = false;
+    var fallbackVideoMime = state.mode === "transcode"
+      ? 'video/mp4; codecs="avc1.640028"'
+      : ((pState.info && pState.info.video && pState.info.video.mimeCodecs) || 'video/mp4; codecs="avc1.640028"');
+
+    while (!state.aborted && seq === pState.seekSeq) {
+      var step;
+      try {
+        step = await reader.read();
+      } catch (_) {
+        if (state.aborted || seq !== pState.seekSeq) return;
+        state.continuing = false;
+        state.readError = true;
+        state.readerDone = true;
+        pumpMSE(state);
+        return;
+      }
+      if (step.done) break;
+      if (step.value && step.value.byteLength > 0) {
+        recordRateBytes(step.value.byteLength);
+        initChunks.push(step.value);
+        initLen += step.value.byteLength;
+        var joined = initChunks.length === 1 ? initChunks[0] : concatChunks(initChunks, initLen);
+        var check = inspectMP4InitCodecs(joined, fallbackVideoMime);
+        if (check.ready && check.mime) {
+          initChunks.length = 0;
+          initChunks.push(joined);
+          ready = true;
+          break;
+        }
+      }
+    }
+
+    if (state.aborted || seq !== pState.seekSeq) return;
+    if (!ready) {
+      state.continuing = false;
+      state.readError = true;
+      state.readerDone = true;
+      pumpMSE(state);
+      return;
+    }
+
+    pState.activeStreamSid = newSid;
+    state.sid = newSid;
+    state.pendingAbort = true;
+    state.continuing = false;
+    for (var i = 0; i < initChunks.length; i++) {
+      state.queue.push(initChunks[i]);
+      state.queuedBytes += initChunks[i].byteLength;
+    }
+    pumpMSE(state);
+    runMSEReaderLoop(state, reader, seq);
+  }
+
   function pumpMSE(state) {
     if (!state || !state.active || state.aborted || !state.sb) return;
     var ms = state.ms;
@@ -577,8 +768,14 @@
     var vt = isFinite(videoEl.currentTime) ? Math.max(0, videoEl.currentTime) : 0;
     if (videoEl.buffered && videoEl.buffered.length > 0) {
       var bStart = videoEl.buffered.start(0);
-      var evictTo = vt - (state.quotaHit ? 8 : SB_KEEP_BEHIND_SEC);
-      if (evictTo > bStart + 4) {
+      var keepBehind = state.quotaHit ? SB_MIN_KEEP_BEHIND_SEC : SB_KEEP_BEHIND_SEC;
+      var evictTo = vt - keepBehind;
+      var canEvictAgain = state.lastEvictStart < 0 ||
+        Math.abs(bStart - state.lastEvictStart) > 0.5 ||
+        evictTo >= state.lastEvictTo + 8;
+      if (evictTo > bStart + 6 && canEvictAgain) {
+        state.lastEvictStart = bStart;
+        state.lastEvictTo = evictTo;
         try {
           sb.remove(bStart, evictTo);
           return;
@@ -586,20 +783,33 @@
       }
     }
 
+    if (state.pendingAbort) {
+      state.pendingAbort = false;
+      try { sb.abort(); } catch (_) {}
+      if (sb.updating) return;
+    }
+
     if (!state.queue.length) {
-      if (state.readerDone && ms.readyState === "open" && !sb.updating && !state.endedStream) {
+      if (state.readerDone && !state.continuing && ms.readyState === "open" && !sb.updating && !state.endedStream) {
         var b = videoEl.buffered;
-        var localEnd = (b && b.length > 0) ? b.end(b.length - 1) : state.appendedMediaSec;
-        var exactEndSec = pState.baseOffsetSec + localEnd;
+        var localEnd = (b && b.length > 0) ? b.end(b.length - 1) : state.lastBufferedEnd;
+        var exactEndSec = (state.useMediaTime ? 0 : pState.baseOffsetSec) + localEnd;
         var dur = totalDuration();
         var hitTrueEnd = (dur > 0 && exactEndSec >= dur - 5) ||
           (!state.readError && !(dur > 0)) ||
-          (!state.readError && pState.lastReconnectPos >= 0 && exactEndSec <= pState.lastReconnectPos + 3 && localEnd < 4);
+          (!state.readError && state.contTries > 0 && state.lastSpliceSec >= 0 && localEnd <= state.lastSpliceSec + 1.0) ||
+          (!state.readError && pState.lastReconnectPos >= 0 && exactEndSec <= pState.lastReconnectPos + 3 && state.appendedMediaSec < 4);
         if (hitTrueEnd) {
           state.fetchEOF = true;
           state.endedStream = true;
           try { ms.endOfStream(); } catch (_) {}
         } else {
+          if (state.useMediaTime && state.contTries < 6 && localEnd > 0.5) {
+            if (!videoEl.paused) {
+              continueMSEPipe(state);
+            }
+            return;
+          }
           state.streamDropped = true;
           var ahead = getBufferedAheadInfo();
           if (!videoEl.paused && (ahead.sbAheadSec <= 2.5 || pState.isBufferingWait) && !state.reconnecting) {
@@ -618,13 +828,28 @@
     }
 
     var info = getBufferedAheadInfo();
-    if (state.quotaHit && info.sbAheadSec > 10) return;
-    if (info.sbAheadSec >= SB_MAX_AHEAD_SEC || (info.sbAheadSec >= 14 && info.sbAheadBytes >= SB_MAX_AHEAD_BYTES)) {
+    if (state.quotaHit && info.sbAheadSec > 12) return;
+    if (info.sbAheadSec >= SB_MAX_AHEAD_SEC ||
+        (info.sbAheadSec >= 12 && (info.sbAheadBytes >= SB_MAX_AHEAD_BYTES || info.sbTotalBytes >= SB_MAX_AHEAD_BYTES + 24 * 1024 * 1024))) {
       return;
     }
 
-    var chunk = state.queue.shift();
-    state.queuedBytes -= chunk.byteLength;
+    var chunk;
+    if (state.queue.length === 1 || state.queue[0].byteLength >= SB_APPEND_BATCH_BYTES) {
+      chunk = state.queue.shift();
+      state.queuedBytes -= chunk.byteLength;
+    } else {
+      var parts = [];
+      var total = 0;
+      while (state.queue.length > 0 && (total === 0 || total + state.queue[0].byteLength <= SB_APPEND_BATCH_BYTES)) {
+        var c = state.queue.shift();
+        parts.push(c);
+        total += c.byteLength;
+      }
+      state.queuedBytes -= total;
+      chunk = parts.length === 1 ? parts[0] : concatChunks(parts, total);
+    }
+
     try {
       state.lastAttemptLen = chunk.byteLength;
       sb.appendBuffer(chunk);
@@ -632,16 +857,23 @@
     } catch (err) {
       state.queue.unshift(chunk);
       state.queuedBytes += chunk.byteLength;
+      state.lastAttemptLen = 0;
       if (err && (err.name === "QuotaExceededError" || err.code === 22)) {
         state.quotaHit = true;
-        if (videoEl.buffered && videoEl.buffered.length > 0 && vt - videoEl.buffered.start(0) > 6) {
-          try { sb.remove(videoEl.buffered.start(0), vt - 5); } catch (_) {}
+        if (videoEl.buffered && videoEl.buffered.length > 0) {
+          var qStart = videoEl.buffered.start(0);
+          var qEnd = videoEl.buffered.end(videoEl.buffered.length - 1);
+          if (vt - qStart > SB_MIN_KEEP_BEHIND_SEC + 2) {
+            try { sb.remove(qStart, vt - SB_MIN_KEEP_BEHIND_SEC); } catch (_) {}
+          } else if (qEnd - vt > 28) {
+            try { sb.remove(Math.max(vt + 18, qEnd - 15), qEnd + 1); } catch (_) {}
+          }
         }
       }
     }
   }
 
-  function buildPipeStreamURL(startSec, mode, reqHeight, sid) {
+  function buildPipeStreamURL(startSec, mode, reqHeight, sid, copyTS) {
     var u = "/api/v1/stream?id=" + encodeURIComponent(pState.id) +
       "&ticket=" + encodeURIComponent(pState.ticket) +
       "&start=" + encodeURIComponent(startSec.toFixed(2)) +
@@ -649,6 +881,7 @@
       "&audio=" + encodeURIComponent(pState.audioOrd);
     if (reqHeight > 0) u += "&height=" + encodeURIComponent(reqHeight);
     if (sid) u += "&sid=" + encodeURIComponent(sid);
+    if (copyTS) u += "&ts=copy";
     return u;
   }
 
@@ -657,7 +890,7 @@
     resetStreamTelemetry();
     var sid = makeStreamSid();
     pState.activeStreamSid = sid;
-    var streamURL = buildPipeStreamURL(startSec, mode, reqHeight, sid);
+    var streamURL = buildPipeStreamURL(startSec, mode, reqHeight, sid, true);
 
     var abortCtrl = new AbortController();
     var ms = new MediaSource();
@@ -665,17 +898,30 @@
     var state = {
       active: true,
       aborted: false,
+      seq: seq,
       sid: sid,
       mode: mode,
+      reqHeight: reqHeight,
       ms: ms,
       sb: null,
       objectUrl: objectUrl,
       abortCtrl: abortCtrl,
+      useMediaTime: false,
+      targetStartSec: Math.max(0, startSec || 0),
+      firstMediaSec: -1,
+      lastBufferedEnd: 0,
       queue: [],
       queuedBytes: 0,
+      appendLog: [],
       appendedBytesTotal: 0,
       appendedMediaSec: 0,
       lastAttemptLen: 0,
+      lastEvictStart: -1,
+      lastEvictTo: -1,
+      pendingAbort: false,
+      continuing: false,
+      contTries: 0,
+      lastSpliceSec: -1,
       snappedStart: false,
       decodedFirstFrame: false,
       quotaHit: false,
@@ -695,10 +941,11 @@
     function fallbackProgressive() {
       if (state.aborted || seq !== pState.seekSeq) return;
       cleanupMSE();
+      pState.baseOffsetSec = Math.max(0, startSec || 0);
       var fbSid = makeStreamSid();
       pState.activeStreamSid = fbSid;
       modeBadgeEl.textContent = mode === "remux" ? "Direct Stream · MKV Remux" : ("Live Transcode · " + (reqHeight || 1080) + "p");
-      videoEl.src = buildPipeStreamURL(startSec, mode, reqHeight, fbSid);
+      videoEl.src = buildPipeStreamURL(startSec, mode, reqHeight, fbSid, false);
       videoEl.load();
       safePlay();
     }
@@ -721,6 +968,10 @@
     if (!resp.ok || !resp.body) {
       fallbackProgressive();
       return;
+    }
+    if (resp.headers.get("X-Stream-Timebase") === "copy") {
+      state.useMediaTime = true;
+      pState.baseOffsetSec = 0;
     }
 
     var reader = resp.body.getReader();
@@ -784,21 +1035,40 @@
 
     sb.addEventListener("updateend", function () {
       if (state.aborted) return;
+      var b = videoEl.buffered;
+      var hasBuf = !!(b && b.length > 0);
+      var b0 = hasBuf ? b.start(0) : 0;
+      var endSec = hasBuf ? b.end(b.length - 1) : state.lastBufferedEnd;
       if (state.lastAttemptLen > 0) {
         state.appendedBytesTotal += state.lastAttemptLen;
+        state.appendLog.push({ bytes: state.lastAttemptLen, endSec: endSec });
         state.lastAttemptLen = 0;
       }
-      var b = videoEl.buffered;
-      if (b && b.length > 0) {
-        var endSec = b.end(b.length - 1);
-        if (endSec > state.appendedMediaSec) state.appendedMediaSec = endSec;
+      if (hasBuf) {
+        while (state.appendLog.length > 0 && state.appendLog[0].endSec <= b0 + 0.05) {
+          state.appendLog.shift();
+        }
+        if (state.firstMediaSec < 0) state.firstMediaSec = b0;
+        if (endSec > state.lastBufferedEnd) state.lastBufferedEnd = endSec;
+        var span = endSec - state.firstMediaSec;
+        if (span > state.appendedMediaSec) state.appendedMediaSec = span;
         if (!state.snappedStart) {
-          state.snappedStart = true;
-          var b0 = b.start(0);
-          if (b0 > 0.02 && videoEl.currentTime < b0) {
-            try { videoEl.currentTime = b0; } catch (_) {}
+          var snapTo = b0;
+          var readyToSnap = true;
+          if (state.useMediaTime && state.targetStartSec > b0 + 0.05) {
+            if (endSec >= state.targetStartSec || state.readerDone || (endSec - b0) > 12) {
+              snapTo = Math.max(b0, Math.min(Math.max(b0, endSec - 0.1), state.targetStartSec));
+            } else {
+              readyToSnap = false;
+            }
           }
-          safePlay();
+          if (readyToSnap) {
+            state.snappedStart = true;
+            if (snapTo > 0.02 && Math.abs(videoEl.currentTime - snapTo) > 0.05) {
+              try { videoEl.currentTime = snapTo; } catch (_) {}
+            }
+            safePlay();
+          }
         }
       }
       pumpMSE(state);
@@ -811,44 +1081,7 @@
     pumpMSE(state);
     state.pumpTimer = setInterval(function () { pumpMSE(state); }, 350);
 
-    var lastReadAt = Date.now();
-    (async function () {
-      while (!state.aborted && seq === pState.seekSeq && !state.fetchEOF) {
-        var preset = BUFFER_PRESETS[pState.bufferTargetSec] || BUFFER_PRESETS[90];
-        var bInfo = getBufferedAheadInfo();
-        if (bInfo.totalAheadSec >= preset.sec || bInfo.totalAheadBytes >= preset.capBytes) {
-          var needKeepalive = (Date.now() - lastReadAt > 25000) && (bInfo.totalAheadBytes < preset.capBytes + 32 * 1024 * 1024);
-          if (!needKeepalive) {
-            await new Promise(function (r) { setTimeout(r, 220); });
-            continue;
-          }
-        }
-        var step;
-        try {
-          step = await reader.read();
-        } catch (_) {
-          if (!state.aborted && seq === pState.seekSeq) {
-            state.readError = true;
-            state.readerDone = true;
-            pumpMSE(state);
-          }
-          break;
-        }
-        if (state.aborted || seq !== pState.seekSeq) return;
-        lastReadAt = Date.now();
-        if (step.done) {
-          state.readerDone = true;
-          pumpMSE(state);
-          break;
-        }
-        if (step.value && step.value.byteLength > 0) {
-          recordRateBytes(step.value.byteLength);
-          state.queue.push(step.value);
-          state.queuedBytes += step.value.byteLength;
-          pumpMSE(state);
-        }
-      }
-    })();
+    runMSEReaderLoop(state, reader, seq);
   }
 
   async function cleanupHLS() {
@@ -868,6 +1101,7 @@
       clearTimeout(pState.reconnectTimer);
       pState.reconnectTimer = null;
     }
+    clearWaitOverlay();
     var seq = ++pState.seekSeq;
     pState.wantAutoPlay = true;
     pState.sessionDecodedFrames = false;
@@ -1170,8 +1404,13 @@
 
     var viaTunnel = !!(pState.info && pState.info.viaTunnel) || /\.joshkerr\.com$/i.test(window.location.hostname);
     if (viaTunnel) {
-      hudRouteEl.textContent = "Cloudflare Tunnel (WAN Hairpin)";
-      if (pState.info && pState.info.lanOrigin) {
+      hudRouteEl.textContent = (pState.info && pState.info.onSameLan)
+        ? "Cloudflare Tunnel (Same LAN Detected)"
+        : "Cloudflare Tunnel (WAN Hairpin)";
+      if (pState.info && pState.info.lanHandoffUrl) {
+        hudLanLinkEl.href = pState.info.lanHandoffUrl;
+        hudLanLinkEl.classList.remove("hidden");
+      } else if (pState.info && pState.info.lanOrigin) {
         hudLanLinkEl.href = pState.info.lanOrigin + "/player?id=" + encodeURIComponent(pState.id) + "&t=" + Math.floor(currentMediaTime());
         hudLanLinkEl.classList.remove("hidden");
       } else {
@@ -1297,7 +1536,7 @@
     videoEl.addEventListener("loadeddata", function () {
       pState.sessionDecodedFrames = true;
       if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
-      pState.isBufferingWait = false;
+      clearWaitOverlay();
       spinnerEl.classList.add("hidden");
       renderStatsHUD();
       if (pState.wantAutoPlay && videoEl.paused) safePlay();
@@ -1312,7 +1551,7 @@
       pState.sessionDecodedFrames = true;
       pState.netErrorRetries = 0;
       if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
-      pState.isBufferingWait = false;
+      clearWaitOverlay();
       spinnerEl.classList.add("hidden");
       playBtn.textContent = "❚❚ Pause";
       pState.triedTranscodeFallback = false;
@@ -1321,6 +1560,10 @@
     });
 
     videoEl.addEventListener("pause", function () {
+      clearWaitOverlay();
+      if (!spinnerEl.classList.contains("hidden") && spinnerEl.textContent.indexOf("Buffering") === 0) {
+        spinnerEl.classList.add("hidden");
+      }
       playBtn.textContent = "▶ Play";
       stageEl.classList.remove("idle");
       if (!videoEl.ended) reportTimeline("paused");
@@ -1335,19 +1578,33 @@
 
     videoEl.addEventListener("waiting", function () {
       if (!videoEl.paused) {
-        if (!pState.isBufferingWait && videoEl.currentTime > 0.5) {
-          pState.stallCount++;
-          pState.stallStartedAt = Date.now();
+        if (tryJumpBufferedGap(videoEl, 0.35)) {
+          return;
         }
-        pState.isBufferingWait = true;
-        if (pState.mse && pState.mse.active && pState.mse.readerDone) {
+        if (pState.mse && pState.mse.active) {
           pumpMSE(pState.mse);
         }
+        var bInfo = getBufferedAheadInfo();
+        pState.waitStartMediaTime = isFinite(videoEl.currentTime) ? videoEl.currentTime : -1;
+        if (pState.waitOverlayTimer) clearTimeout(pState.waitOverlayTimer);
+        var delayMs = bInfo.sbAheadSec >= 1.5 ? 350 : 120;
+        pState.waitOverlayTimer = setTimeout(function () {
+          pState.waitOverlayTimer = null;
+          if (videoEl.paused || videoEl.ended) return;
+          if (pState.waitStartMediaTime >= 0 && Math.abs(videoEl.currentTime - pState.waitStartMediaTime) > 0.08) return;
+          if (tryJumpBufferedGap(videoEl, 0.4)) return;
+          if (!pState.isBufferingWait && videoEl.currentTime > 0.5) {
+            pState.stallCount++;
+            pState.stallStartedAt = Date.now();
+          }
+          pState.isBufferingWait = true;
+          if (pState.mse && pState.mse.active) pumpMSE(pState.mse);
+          var curInfo = getBufferedAheadInfo();
+          spinnerEl.textContent = "Buffering… " + curInfo.totalAheadSec.toFixed(1) + "s";
+          spinnerEl.classList.remove("hidden");
+          renderStatsHUD();
+        }, delayMs);
       }
-      var bInfo = getBufferedAheadInfo();
-      spinnerEl.textContent = "Buffering… " + bInfo.totalAheadSec.toFixed(1) + "s";
-      spinnerEl.classList.remove("hidden");
-      renderStatsHUD();
     });
 
     videoEl.addEventListener("progress", function () {
@@ -1366,6 +1623,7 @@
     });
 
     videoEl.addEventListener("error", function () {
+      clearWaitOverlay();
       var code = videoEl.error ? videoEl.error.code : 0;
       var resumePos = Math.max(0, currentMediaTime());
       if ((code === 2 || pState.sessionDecodedFrames) && pState.netErrorRetries < 4) {
@@ -1387,7 +1645,21 @@
     });
 
     videoEl.addEventListener("timeupdate", function () {
+      if (!videoEl.paused && (pState.isBufferingWait || pState.waitOverlayTimer) &&
+          pState.waitStartMediaTime >= 0 && Math.abs(videoEl.currentTime - pState.waitStartMediaTime) > 0.08) {
+        clearWaitOverlay();
+        if (!spinnerEl.classList.contains("hidden") && spinnerEl.textContent.indexOf("Buffering") === 0) {
+          spinnerEl.classList.add("hidden");
+        }
+      }
+      if (!videoEl.paused && videoEl.buffered && videoEl.buffered.length > 1) {
+        tryJumpBufferedGap(videoEl, 0.15);
+      }
       var cur = currentMediaTime();
+      if (pState.mse && pState.mse.active && pState.mse.contTries > 0 && pState.mse.lastSpliceSec >= 0 && cur > pState.mse.lastSpliceSec + 15) {
+        pState.mse.contTries = 0;
+        pState.mse.lastSpliceSec = -1;
+      }
       if (pState.mseReconnectTries > 0 && pState.lastReconnectPos >= 0 && cur > pState.lastReconnectPos + 5) {
         pState.mseReconnectTries = 0;
         pState.lastReconnectPos = -1;
@@ -1409,6 +1681,7 @@
     });
 
     videoEl.addEventListener("ended", function () {
+      clearWaitOverlay();
       reportTimeline("stopped");
       if (pState.nextEpisode && !pState.upNextDismissed) {
         goToEpisode(pState.nextEpisode);
@@ -1531,6 +1804,12 @@
 
     fsBtn.addEventListener("click", toggleFullscreen);
 
+    stageEl.addEventListener("click", function (ev) {
+      if (ev.detail === 0) return;
+      var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+      if (btn && btn !== unmuteBtn) btn.blur();
+    });
+
     document.getElementById("btn-back").addEventListener("click", function () {
       reportTimeline("stopped");
       cleanupMSE();
@@ -1599,6 +1878,9 @@
   }
 
   function toggleFullscreen() {
+    if (document.activeElement && stageEl.contains(document.activeElement) && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
     if (!document.fullscreenElement) {
       if (stageEl.requestFullscreen) {
         stageEl.requestFullscreen();

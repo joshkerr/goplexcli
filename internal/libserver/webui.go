@@ -39,11 +39,17 @@ func (s *Server) serveWebUI(w http.ResponseWriter, r *http.Request, cleanPath st
 		if !allowMethods(w, r, http.MethodGet, http.MethodHead) {
 			return true
 		}
+		if s.maybeRedirectToLAN(w, r) {
+			return true
+		}
 		serveEmbeddedAsset(w, r, "webui_static/library.html", "text/html; charset=utf-8", "no-cache")
 		return true
 
 	case cleanPath == "/player" || cleanPath == "/web/player":
 		if !allowMethods(w, r, http.MethodGet, http.MethodHead) {
+			return true
+		}
+		if s.maybeRedirectToLAN(w, r) {
 			return true
 		}
 		serveEmbeddedAsset(w, r, "webui_static/player.html", "text/html; charset=utf-8", "no-cache")

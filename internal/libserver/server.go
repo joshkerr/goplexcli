@@ -132,6 +132,7 @@ func New(res Resolver, opts Options) *Server {
 	s := &Server{res: res, opts: opts}
 	s.images = newImageCache(opts)
 	s.rclone = newRcloneStreamer(opts.RcloneBin)
+	warmServerPublicIP()
 	return s
 }
 
@@ -148,6 +149,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleIdentity(w, r)
+		return
+	}
+
+	if p == "/web/lan-handoff" {
+		s.handleLANHandoff(w, r)
 		return
 	}
 
@@ -260,6 +266,10 @@ func (s *Server) authorized(r *http.Request) bool {
 		if s.opts.FallbackToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.FallbackToken)) == 1 {
 			return true
 		}
+	}
+
+	if verifyLANSessionCookie(r) {
+		return true
 	}
 
 	if s.cfAccessEnabled() {

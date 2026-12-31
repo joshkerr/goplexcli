@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ import (
 const (
 	streamTicketTTL      = 6 * time.Hour
 	streamProbeCacheMax  = 512
-	hlsIdleTTL           = 120 * time.Second
+	hlsIdleTTL           = 5 * time.Minute
 	hlsReapEvery         = 15 * time.Second
 	hlsMaxLeadSegments   = 45 // 180s (3 min) of 4s fMP4 segments pre-buffered on server
 	hlsRetainBehindSegs  = 12 // 48s retained behind playhead for instant rewind
@@ -99,7 +100,9 @@ type StreamInfoResponse struct {
 	BitrateBps     int64                 `json:"bitrateBps,omitempty"`
 	ServerBufferMB int                   `json:"serverBufferMB,omitempty"`
 	ViaTunnel      bool                  `json:"viaTunnel,omitempty"`
+	OnSameLAN      bool                  `json:"onSameLan,omitempty"`
 	LANOrigin      string                `json:"lanOrigin,omitempty"`
+	LANHandoffURL  string                `json:"lanHandoffUrl,omitempty"`
 	CanStream      bool                  `json:"canStream"`
 	DirectPlayable bool                  `json:"directPlayable"`
 	Ticket         string                `json:"ticket"`
@@ -493,6 +496,11 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	viaTunnel := isProxiedRequest(r)
+	onSameLAN := viaTunnel && clientOnSameLAN(r)
+	lanHandoffURL := ""
+	if viaTunnel {
+		lanHandoffURL = buildPrismLANHandoffURL("/player?id=" + url.QueryEscape(itemID))
+	}
 	resp := StreamInfoResponse{
 		ID:             itemID,
 		Title:          fi.Title,
@@ -501,7 +509,9 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 		Duration:       float64(fi.Duration) / 1000.0,
 		ServerBufferMB: pipeBufferCapBytes >> 20,
 		ViaTunnel:      viaTunnel,
+		OnSameLAN:      onSameLAN,
 		LANOrigin:      preferredPrismLANOrigin(),
+		LANHandoffURL:  lanHandoffURL,
 		Ticket:         s.mintStreamTicket(itemID, streamTicketTTL),
 		AudioTracks:    []StreamAudioTrack{},
 		Subtitles:      subs,
@@ -656,6 +666,7 @@ type streamPlanParams struct {
 	mode   string
 	height int
 	audio  int
+	copyTS bool
 }
 
 func parseStreamPlanParams(r *http.Request) streamPlanParams {
@@ -678,7 +689,13 @@ func parseStreamPlanParams(r *http.Request) streamPlanParams {
 			audio = n
 		}
 	}
-	return streamPlanParams{start: start, mode: mode, height: height, audio: audio}
+	return streamPlanParams{
+		start:  start,
+		mode:   mode,
+		height: height,
+		audio:  audio,
+		copyTS: q.Get("ts") == "copy",
+	}
 }
 
 func buildLiveStreamArgs(localPath string, info *probeResult, p streamPlanParams) ([]string, string, error) {
@@ -718,7 +735,14 @@ func buildLiveStreamArgs(localPath string, info *probeResult, p streamPlanParams
 		}
 		args = append(args, "-ss", strconv.FormatFloat(p.start, 'f', 3, 64))
 	}
-	args = append(args, "-i", localPath, "-avoid_negative_ts", "make_zero")
+	if p.copyTS {
+		// Preserve exact source timestamps anchored to 0 so MSE can seamlessly
+		// splice continuation fetches into the same SourceBuffer after proxy or
+		// network resets with zero playback interruption.
+		args = append(args, "-i", localPath, "-copyts", "-start_at_zero")
+	} else {
+		args = append(args, "-i", localPath, "-avoid_negative_ts", "make_zero")
+	}
 	args = append(args, "-map", fmt.Sprintf("0:%d", v.Index))
 	if chosenAudio != nil {
 		args = append(args, "-map", fmt.Sprintf("0:%d", chosenAudio.Index))
@@ -791,6 +815,9 @@ func (s *Server) handleStreamPipe(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("X-Stream-Mode", effectiveMode)
+		if params.copyTS {
+			w.Header().Set("X-Stream-Timebase", "copy")
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -807,8 +834,8 @@ func (s *Server) handleStreamPipe(w http.ResponseWriter, r *http.Request) {
 
 	ffArgs := append(baseArgs, "-movflags", "frag_keyframe+delay_moov+default_base_moof", "-f", "mp4", "pipe:1")
 	cmd := exec.CommandContext(r.Context(), "ffmpeg", ffArgs...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{max: 16 << 10}
+	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to open stream pipe"})
@@ -850,6 +877,9 @@ func (s *Server) handleStreamPipe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Stream-Mode", effectiveMode)
 	w.Header().Set("X-Stream-Session", sid)
+	if params.copyTS {
+		w.Header().Set("X-Stream-Timebase", "copy")
+	}
 	w.WriteHeader(http.StatusOK)
 
 	sess.muxedBytes.Add(int64(n))
@@ -1197,10 +1227,18 @@ func (s *Server) throttleHLSSession(sess *hlsSession, lastSeg int) {
 			_ = os.Remove(filepath.Join(sess.dir, e.Name()))
 		}
 	}
-	if maxSeg-lastSeg > hlsMaxLeadSegments {
+	lead := maxSeg - lastSeg
+	if lead > hlsMaxLeadSegments {
 		sess.mu.Lock()
 		if !sess.paused && !sess.done && pauseStreamProc(sess.cmd) {
 			sess.paused = true
+		}
+		sess.mu.Unlock()
+	} else if lead <= hlsMaxLeadSegments/2 {
+		sess.mu.Lock()
+		if sess.paused && !sess.done {
+			resumeStreamProc(sess.cmd)
+			sess.paused = false
 		}
 		sess.mu.Unlock()
 	}
@@ -1371,8 +1409,8 @@ func (s *Server) handleStreamHLSControl(w http.ResponseWriter, r *http.Request) 
 
 	cmd := exec.CommandContext(ctx, "ffmpeg", ffArgs...)
 	cmd.Dir = tmpDir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{max: 16 << 10}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		_ = os.RemoveAll(tmpDir)
@@ -1503,16 +1541,13 @@ func (s *Server) handleStreamHLSAsset(w http.ResponseWriter, r *http.Request, cl
 			sess.lastSeg = idx
 		}
 	}
-	if sess.paused && !sess.done {
-		resumeStreamProc(sess.cmd)
-		sess.paused = false
-	}
 	lastSeg := sess.lastSeg
 	sess.mu.Unlock()
 
 	fullPath := filepath.Join(sess.dir, asset)
 	switch {
 	case asset == "stream.m3u8":
+		s.throttleHLSSession(sess, lastSeg)
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "playlist not ready"})
@@ -1528,6 +1563,12 @@ func (s *Server) handleStreamHLSAsset(w http.ResponseWriter, r *http.Request, cl
 	case asset == "init.mp4" || hlsSegIndexPattern.MatchString(asset):
 		f, err := os.Open(fullPath)
 		if err != nil {
+			sess.mu.Lock()
+			if sess.paused && !sess.done {
+				resumeStreamProc(sess.cmd)
+				sess.paused = false
+			}
+			sess.mu.Unlock()
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "segment not found"})
 			return
 		}
@@ -1544,6 +1585,38 @@ func (s *Server) handleStreamHLSAsset(w http.ResponseWriter, r *http.Request, cl
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown HLS asset"})
 	}
+}
+
+// tailBuffer retains the last max bytes written to it so long-lived ffmpeg
+// stderr pipes cannot grow unbounded in memory.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (tb *tailBuffer) Write(p []byte) (int, error) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	if tb.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= tb.max {
+		tb.buf = append(tb.buf[:0], p[len(p)-tb.max:]...)
+		return len(p), nil
+	}
+	if over := len(tb.buf) + len(p) - tb.max; over > 0 {
+		copy(tb.buf, tb.buf[over:])
+		tb.buf = tb.buf[:len(tb.buf)-over]
+	}
+	tb.buf = append(tb.buf, p...)
+	return len(p), nil
+}
+
+func (tb *tailBuffer) String() string {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return string(tb.buf)
 }
 
 func rewriteHLSPlaylistTicket(m3u8, ticket string) string {
