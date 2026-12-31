@@ -195,6 +195,15 @@ type Config struct {
 	// authentication on the library server / Prism web UI.
 	CFAccessTeamDomain string `json:"cf_access_team_domain,omitempty"`
 	CFAccessAUD        string `json:"cf_access_aud,omitempty"`
+
+	// LumenURL is the optional base URL of a companion Lumen (gowebdav) server
+	// whose watchlist Prism surfaces on the Home page when reachable. When
+	// empty, Prism auto-detects a local Lumen instance from
+	// ~/.config/gowebdav/config.json (defaulting to http://127.0.0.1:8080).
+	// Set to "off" to disable watchlist integration.
+	LumenURL  string `json:"lumen_url,omitempty"`
+	LumenUser string `json:"lumen_user,omitempty"`
+	LumenPass string `json:"lumen_pass,omitempty"`
 }
 
 // ArtworkEnabled reports whether downloads get cover art embedded.

@@ -182,10 +182,12 @@ type Index struct {
 	totalBytes      int64
 	totalDurationMs int64
 
-	genresOnce sync.Once
-	genres     []string
-	titlesOnce sync.Once
-	titles     []string // movie titles then show titles, for fuzzy search
+	genresOnce        sync.Once
+	genres            []string
+	titlesOnce        sync.Once
+	titles            []string // movie titles then show titles, for fuzzy search
+	moviesByTitleOnce sync.Once
+	moviesByTitle     map[string][]*plex.MediaItem
 }
 
 // NewIndex builds an index. local reports whether an item is streamed by

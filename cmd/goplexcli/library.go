@@ -20,6 +20,7 @@ import (
 	"github.com/joshkerr/goplexcli/internal/lansync"
 	"github.com/joshkerr/goplexcli/internal/library"
 	"github.com/joshkerr/goplexcli/internal/libserver"
+	"github.com/joshkerr/goplexcli/internal/lumen"
 	"github.com/joshkerr/goplexcli/internal/plex"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -890,6 +891,16 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		lumenUser, lumenPass := cfg.LumenUser, cfg.LumenPass
+		if lumenUser == "" && lumenPass == "" && strings.TrimSpace(cfg.LumenURL) != "" {
+			lumenUser, lumenPass = cfg.WebDAVUser, cfg.WebDAVPass
+		}
+		lumenClient := lumen.NewClient(lumen.Options{
+			URL:  cfg.LumenURL,
+			User: lumenUser,
+			Pass: lumenPass,
+		})
+
 		svc := library.NewService(library.ServiceOptions{
 			Listen:             cfg.LibraryListen,
 			Token:              cfg.LibraryToken,
@@ -930,6 +941,22 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 				Name:       state.server,
 				Version:    version,
 				Updated:    state.updated,
+				Watchlist: func(ctx context.Context) ([]browse.WatchlistEntry, bool) {
+					entries, ok := lumenClient.Watchlist(ctx)
+					if !ok {
+						return nil, false
+					}
+					out := make([]browse.WatchlistEntry, len(entries))
+					for i, e := range entries {
+						out[i] = browse.WatchlistEntry{
+							Title:  e.Title,
+							Year:   e.Year,
+							TMDBID: e.TMDBID,
+							Date:   e.Date,
+						}
+					}
+					return out, true
+				},
 			}),
 		})
 		if err := svc.Start(); err != nil {

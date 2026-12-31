@@ -1,6 +1,7 @@
 package browse
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,9 @@ type Source struct {
 	Name, Version string
 	// Updated reports when the library was last indexed (may be nil).
 	Updated func() time.Time
+	// Watchlist fetches the live movie watchlist from a companion Lumen server.
+	// Returning available=false hides the section when Lumen is not running.
+	Watchlist func(ctx context.Context) ([]WatchlistEntry, bool)
 }
 
 // Handler serves the browse API.
@@ -197,6 +201,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "genres":
 		h.withIndex(func(ix *Index) { writeJSON(w, http.StatusOK, map[string]any{"genres": ix.Genres()}) })
 
+	case "watchlist":
+		if h.src.Watchlist == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"available": false,
+				"total":     0,
+				"matched":   0,
+				"items":     []Card{},
+			})
+			return
+		}
+		entries, avail := h.src.Watchlist(r.Context())
+		if !avail {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"available": false,
+				"total":     0,
+				"matched":   0,
+				"items":     []Card{},
+			})
+			return
+		}
+		f := fav()
+		h.withIndex(func(ix *Index) {
+			matched := ix.MatchWatchlist(entries, f)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"available": true,
+				"total":     len(entries),
+				"matched":   len(matched),
+				"items":     matched,
+			})
+		})
+
 	case "favorite":
 		if r.Method != http.MethodPost {
 			errJSON(w, http.StatusMethodNotAllowed, "POST required")
@@ -294,6 +329,9 @@ func (h *Handler) features() []string {
 	}
 	if h.src.TriggerScan != nil {
 		out = append(out, "scan")
+	}
+	if h.src.Watchlist != nil {
+		out = append(out, "watchlist")
 	}
 	return out
 }

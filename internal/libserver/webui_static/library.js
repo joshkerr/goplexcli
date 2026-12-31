@@ -46,6 +46,7 @@
   var gridObserver = null;
   var searchTimer = null;
   var downloadsTimer = null;
+  var scanPollTimer = null;
 
   function progressBucketClass(pct) {
     if (!pct || pct <= 0) return "";
@@ -196,8 +197,19 @@
       }
       updateScanButton(Boolean(st && st.scanning));
       updateFooter(st);
+      scheduleScanPoll(Boolean(st && st.scanning));
     } catch (err) {
       showToast("Status check failed: " + err.message, "error");
+    }
+  }
+
+  function scheduleScanPoll(scanning) {
+    if (scanPollTimer) {
+      clearTimeout(scanPollTimer);
+      scanPollTimer = null;
+    }
+    if (scanning) {
+      scanPollTimer = setTimeout(refreshStatus, 10000);
     }
   }
 
@@ -380,6 +392,7 @@
     mainEl.appendChild(loading);
 
     try {
+      var watchlistPromise = apiFetch("/api/v1/watchlist").catch(function () { return null; });
       var results = await Promise.all([
         apiFetch("/api/v1/browse?category=continue&limit=20"),
         apiFetch("/api/v1/browse?category=recent-movies&limit=24"),
@@ -424,6 +437,19 @@
       if (cont.length > 0) {
         mainEl.appendChild(buildRail("Continue Watching", cont, null));
       }
+
+      var wlHost = el("div", { id: "watchlist-rail-host" });
+      mainEl.appendChild(wlHost);
+      watchlistPromise.then(function (wl) {
+        if (state.tab !== "home" || state.searchQuery || !wlHost.isConnected) return;
+        if (!wl || !wl.available || !wl.items || wl.items.length === 0) return;
+        clearNode(wlHost);
+        var metaText = (wl.total && wl.total > wl.items.length)
+          ? (formatNumber(wl.items.length) + " of " + formatNumber(wl.total) + " in library")
+          : (formatNumber(wl.items.length) + " in library");
+        wlHost.appendChild(buildRail("Lumen Watchlist", wl.items, null, metaText));
+      });
+
       if (recMovies.length > 0) {
         mainEl.appendChild(buildRail("Recently Added Movies", recMovies, function () {
           state.browse.sort = "added";
@@ -540,14 +566,17 @@
     host.appendChild(hero);
   }
 
-  function buildRail(title, items, onSeeAll) {
+  function buildRail(title, items, onSeeAll, metaText) {
     var scroller = el("div", { className: "rail-scroller" });
     for (var i = 0; i < items.length; i++) {
       scroller.appendChild(buildCard(items[i]));
     }
     return el("section", { className: "rail-section" },
       el("div", { className: "section-head" },
-        el("h2", { className: "section-title", text: title }),
+        el("div", { className: "section-head-left" },
+          el("h2", { className: "section-title", text: title }),
+          metaText ? el("span", { className: "section-meta-pill", text: metaText }) : null
+        ),
         onSeeAll ? el("button", { type: "button", className: "section-link", text: "Browse all →", onClick: onSeeAll }) : null
       ),
       scroller

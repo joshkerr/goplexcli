@@ -2,6 +2,7 @@ package browse
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -313,3 +314,90 @@ func TestHandler(t *testing.T) {
 }
 
 func urlQuery(s string) string { return neturl.QueryEscape(s) }
+
+func TestWatchlistMatchingAndHandler(t *testing.T) {
+	items := []plex.MediaItem{
+		{Key: libserver.ItemKey("m1"), Type: "movie", Title: "Boston Strangler", Year: 2023, Size: 5000, Thumb: "/local/tmdb/w500/bs2023.jpg"},
+		{Key: libserver.ItemKey("m2"), Type: "movie", Title: "The Boston Strangler", Year: 1968, Size: 4000},
+		{Key: libserver.ItemKey("m3"), Type: "movie", Title: "The Ascent", Year: 2019, Size: 3000},
+		{Key: libserver.ItemKey("m4"), Type: "movie", Title: "THE FURTHER MIS-ADVENTURES OF CLIFF BOOTH", Year: 2026, Size: 9000},
+		{Key: libserver.ItemKey("m5"), Type: "movie", Title: "Once Upon a Time in the West", Year: 1968, Size: 8000},
+		{Key: libserver.ItemKey("m6"), Type: "movie", Title: "Harakiri", OriginalTitle: "Seppuku", Year: 1962, Size: 7000},
+		{Key: libserver.ItemKey("e1"), Type: "episode", Title: "Boston Strangler", ParentTitle: "True Crime", ParentIndex: 1, Index: 1, Year: 2023},
+	}
+	ix := NewIndex(items, nil)
+	entries := []WatchlistEntry{
+		{Title: "The Ascent", Year: "1977"},                               // wrong year: must NOT match 2019 movie
+		{Title: "Boston\u00a0Strangler", Year: "2023"},                    // NBSP + exact year match
+		{Title: "The Further Mis-Adventures of Cliff\u00a0Booth", Year: "2026"}, // case + NBSP
+		{Title: "Seppuku", Year: "1962"},                                  // matches OriginalTitle
+		{Title: "Once Upon a Time in the\u00a0West", Year: "1968"},        // NBSP match
+		{Title: "Boston Strangler", Year: "2023"},                         // duplicate must be deduped
+		{Title: "Missing Film", Year: "2025"},                             // not in library
+	}
+	matched := ix.MatchWatchlist(entries, map[string]bool{libserver.ItemKey("m1"): true})
+	if len(matched) != 4 {
+		t.Fatalf("matched = %d (%+v), want 4", len(matched), matched)
+	}
+	if matched[0].Key != libserver.ItemKey("m1") || !matched[0].Favorite {
+		t.Errorf("first match = %+v, want Boston Strangler (2023) favorited", matched[0])
+	}
+	if matched[1].Key != libserver.ItemKey("m4") {
+		t.Errorf("second match = %+v, want Cliff Booth", matched[1])
+	}
+	if matched[2].Key != libserver.ItemKey("m6") {
+		t.Errorf("third match = %+v, want Harakiri via OriginalTitle", matched[2])
+	}
+	if matched[3].Key != libserver.ItemKey("m5") {
+		t.Errorf("fourth match = %+v, want Once Upon a Time in the West", matched[3])
+	}
+
+	// Handler endpoint: available=true returns matched cards & total count.
+	src := &fakeSource{items: items}
+	avail := true
+	h := NewHandler(Source{
+		View: src.view,
+		Watchlist: func(context.Context) ([]WatchlistEntry, bool) {
+			if !avail {
+				return nil, false
+			}
+			return entries, true
+		},
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	var resp struct {
+		Available bool   `json:"available"`
+		Total     int    `json:"total"`
+		Matched   int    `json:"matched"`
+		Items     []Card `json:"items"`
+	}
+	r, err := http.Get(srv.URL + "/api/v1/watchlist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(r.Body).Decode(&resp)
+	r.Body.Close()
+	if r.StatusCode != 200 || !resp.Available || resp.Total != len(entries) || resp.Matched != 4 || len(resp.Items) != 4 {
+		t.Fatalf("watchlist available response = %d %+v", r.StatusCode, resp)
+	}
+
+	// When Lumen is not running, available=false and items is empty.
+	avail = false
+	resp = struct {
+		Available bool   `json:"available"`
+		Total     int    `json:"total"`
+		Matched   int    `json:"matched"`
+		Items     []Card `json:"items"`
+	}{}
+	r2, err := http.Get(srv.URL + "/api/v1/watchlist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(r2.Body).Decode(&resp)
+	r2.Body.Close()
+	if r2.StatusCode != 200 || resp.Available || resp.Total != 0 || len(resp.Items) != 0 {
+		t.Fatalf("watchlist unavailable response = %d %+v", r2.StatusCode, resp)
+	}
+}
