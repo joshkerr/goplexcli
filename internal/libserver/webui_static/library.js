@@ -57,6 +57,35 @@
     return (n || 0).toLocaleString();
   }
 
+  function formatLibraryRuntime(ms) {
+    if (!ms || ms <= 0) return "";
+    var totalHours = ms / 3600000;
+    if (totalHours < 1) {
+      return Math.max(1, Math.round(ms / 60000)) + "m";
+    }
+    if (totalHours < 48) {
+      var h = Math.floor(totalHours);
+      var m = Math.round((totalHours - h) * 60);
+      return m > 0 ? (h + "h " + m + "m") : (h + "h");
+    }
+    if (totalHours < 8760) {
+      return Math.round(totalHours / 24).toLocaleString() + " days";
+    }
+    return (totalHours / 8760).toFixed(1) + " yrs";
+  }
+
+  function formatRelativeTime(iso) {
+    if (!iso) return "";
+    var ts = Date.parse(iso);
+    if (!isFinite(ts)) return "";
+    var diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "just now";
+    if (diffSec < 3600) return Math.floor(diffSec / 60) + "m ago";
+    if (diffSec < 86400) return Math.floor(diffSec / 3600) + "h ago";
+    if (diffSec < 86400 * 7) return Math.floor(diffSec / 86400) + "d ago";
+    return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  }
+
   function playURL(id, resumeSec) {
     var u = "/player?id=" + encodeURIComponent(id);
     if (resumeSec && resumeSec > 2) {
@@ -166,8 +195,84 @@
         document.getElementById("count-shows").textContent = formatNumber(st.status.shows);
       }
       updateScanButton(Boolean(st && st.scanning));
+      updateFooter(st);
     } catch (err) {
       showToast("Status check failed: " + err.message, "error");
+    }
+  }
+
+  function updateFooter(st) {
+    if (!st) return;
+    var s = st.status || {};
+
+    var elMovies = document.getElementById("stat-movies");
+    var elShows = document.getElementById("stat-shows");
+    var elEpisodes = document.getElementById("stat-episodes");
+    if (elMovies) elMovies.textContent = formatNumber(s.movies);
+    if (elShows) elShows.textContent = formatNumber(s.shows);
+    if (elEpisodes) elEpisodes.textContent = formatNumber(s.episodes);
+
+    var storageWrap = document.getElementById("stat-storage-wrap");
+    var elStorage = document.getElementById("stat-storage");
+    if (storageWrap && elStorage) {
+      if (s.totalBytes > 0) {
+        elStorage.textContent = fmtBytes(s.totalBytes);
+        storageWrap.title = formatNumber(s.totalBytes) + " bytes";
+        storageWrap.classList.remove("hidden");
+      } else {
+        storageWrap.classList.add("hidden");
+      }
+    }
+
+    var runtimeWrap = document.getElementById("stat-runtime-wrap");
+    var elRuntime = document.getElementById("stat-runtime");
+    if (runtimeWrap && elRuntime) {
+      if (s.totalDurationMs > 0) {
+        elRuntime.textContent = formatLibraryRuntime(s.totalDurationMs);
+        var hrs = Math.round(s.totalDurationMs / 3600000);
+        runtimeWrap.title = formatNumber(hrs) + " hours of media";
+        runtimeWrap.classList.remove("hidden");
+      } else {
+        runtimeWrap.classList.add("hidden");
+      }
+    }
+
+    var elVer = document.getElementById("footer-version");
+    if (elVer) {
+      if (st.version) {
+        elVer.textContent = "v" + st.version;
+        elVer.classList.remove("hidden");
+      } else {
+        elVer.classList.add("hidden");
+      }
+    }
+
+    var elServer = document.getElementById("footer-server-name");
+    if (elServer) elServer.textContent = st.name || "Cloud Library";
+
+    var elDot = document.getElementById("footer-status-dot");
+    if (elDot) elDot.classList.toggle("scanning", Boolean(st.scanning));
+
+    var elTotal = document.getElementById("footer-total-items");
+    if (elTotal) elTotal.textContent = formatNumber(s.count) + " indexed items";
+
+    var elUpd = document.getElementById("footer-updated");
+    var elUpdSep = document.getElementById("footer-updated-sep");
+    if (elUpd && elUpdSep) {
+      if (st.scanning) {
+        elUpd.textContent = "Scanning library…";
+        elUpd.removeAttribute("title");
+        elUpd.classList.remove("hidden");
+        elUpdSep.classList.remove("hidden");
+      } else if (st.lastUpdated) {
+        elUpd.textContent = "Indexed " + formatRelativeTime(st.lastUpdated);
+        elUpd.title = new Date(st.lastUpdated).toLocaleString();
+        elUpd.classList.remove("hidden");
+        elUpdSep.classList.remove("hidden");
+      } else {
+        elUpd.classList.add("hidden");
+        elUpdSep.classList.add("hidden");
+      }
     }
   }
 

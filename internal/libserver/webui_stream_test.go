@@ -28,6 +28,7 @@ func TestPrismWebUIAndCSP(t *testing.T) {
 		needle string
 	}{
 		{"/", "text/html", "<title>Prism"},
+		{"/", "text/html", "Powered by <strong class=\"footer-brand-name\">Prism</strong>"},
 		{"/player", "text/html", "player-video"},
 		{"/favicon.svg", "image/svg+xml", "<svg"},
 		{"/web/static/app.css", "text/css", "--gold-500"},

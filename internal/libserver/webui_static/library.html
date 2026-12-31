@@ -45,6 +45,51 @@
 
   <main class="main-wrap" id="main-content"></main>
 
+  <footer class="site-footer" id="site-footer" aria-label="Library statistics and Prism attribution">
+    <div class="footer-inner">
+      <div class="footer-stats" id="footer-stats">
+        <div class="footer-stat">
+          <span class="footer-stat-value" id="stat-movies">—</span>
+          <span class="footer-stat-label">Movies</span>
+        </div>
+        <div class="footer-stat">
+          <span class="footer-stat-value" id="stat-shows">—</span>
+          <span class="footer-stat-label">TV Shows</span>
+        </div>
+        <div class="footer-stat">
+          <span class="footer-stat-value" id="stat-episodes">—</span>
+          <span class="footer-stat-label">Episodes</span>
+        </div>
+        <div class="footer-stat hidden" id="stat-storage-wrap">
+          <span class="footer-stat-value" id="stat-storage">—</span>
+          <span class="footer-stat-label">Library Size</span>
+        </div>
+        <div class="footer-stat hidden" id="stat-runtime-wrap">
+          <span class="footer-stat-value" id="stat-runtime">—</span>
+          <span class="footer-stat-label">Total Runtime</span>
+        </div>
+      </div>
+
+      <div class="footer-bar">
+        <div class="footer-brand">
+          <img class="footer-logo" src="/web/static/logo.svg" alt="">
+          <span class="footer-powered">Powered by <strong class="footer-brand-name">Prism</strong></span>
+          <span class="footer-version hidden" id="footer-version"></span>
+        </div>
+        <div class="footer-meta">
+          <span class="footer-server">
+            <span class="footer-status-dot" id="footer-status-dot" aria-hidden="true"></span>
+            <span id="footer-server-name">Cloud Library</span>
+          </span>
+          <span class="footer-dot-sep" aria-hidden="true">·</span>
+          <span id="footer-total-items">Loading stats…</span>
+          <span class="footer-dot-sep hidden" id="footer-updated-sep" aria-hidden="true">·</span>
+          <span class="hidden" id="footer-updated"></span>
+        </div>
+      </div>
+    </div>
+  </footer>
+
   <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
   <div id="toast-host" class="toast-host"></div>
 

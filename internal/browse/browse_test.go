@@ -20,15 +20,15 @@ func fixture() []plex.MediaItem {
 	ep := func(id, show string, season, n int64, added int64) plex.MediaItem {
 		return plex.MediaItem{
 			Key: libserver.ItemKey(id), Type: "episode", Title: "Ep " + id, ParentTitle: show,
-			ParentIndex: season, Index: n, AddedAt: added, Year: 2020, Duration: 1000,
+			ParentIndex: season, Index: n, AddedAt: added, Year: 2020, Duration: 1000, Size: 500,
 			Genre: "Drama", GrandparentThumb: "/local/tmdb/w500/" + show + ".jpg", Thumb: "/local/tmdb/w500/still" + id + ".jpg",
 			RclonePath: "remote:" + id, ServerName: "vault",
 		}
 	}
 	return []plex.MediaItem{
-		{Key: libserver.ItemKey("m1"), Type: "movie", Title: "Heat", Year: 1995, AddedAt: 10, Rating: 8.3, Duration: 10000, Genre: "Crime, Drama", Director: "Michael Mann", Cast: "Al Pacino, Robert De Niro", Thumb: "/local/tmdb/w500/heat.jpg", RclonePath: "remote:heat.mkv", ServerName: "vault"},
-		{Key: libserver.ItemKey("m2"), Type: "movie", Title: "Alien", Year: 1979, AddedAt: 30, Rating: 8.5, Duration: 7000, Genre: "Horror", Thumb: "/local/tmdb/w500/alien.jpg", ServerName: "vault", ViewOffset: 3500, LastViewedAt: 50},
-		{Key: libserver.ItemKey("m3"), Type: "movie", Title: "Aliens", Year: 1986, AddedAt: 20, Rating: 8.4, Duration: 9000, Genre: "Horror, Action", ServerName: "vault"},
+		{Key: libserver.ItemKey("m1"), Type: "movie", Title: "Heat", Year: 1995, AddedAt: 10, Rating: 8.3, Duration: 10000, Size: 1000, Genre: "Crime, Drama", Director: "Michael Mann", Cast: "Al Pacino, Robert De Niro", Thumb: "/local/tmdb/w500/heat.jpg", RclonePath: "remote:heat.mkv", ServerName: "vault"},
+		{Key: libserver.ItemKey("m2"), Type: "movie", Title: "Alien", Year: 1979, AddedAt: 30, Rating: 8.5, Duration: 7000, Size: 2000, Genre: "Horror", Thumb: "/local/tmdb/w500/alien.jpg", ServerName: "vault", ViewOffset: 3500, LastViewedAt: 50},
+		{Key: libserver.ItemKey("m3"), Type: "movie", Title: "Aliens", Year: 1986, AddedAt: 20, Rating: 8.4, Duration: 9000, Size: 3000, Genre: "Horror, Action", ServerName: "vault"},
 		{Key: "/library/metadata/9", Type: "movie", Title: "Plexed", Year: 2001, AddedAt: 5, Thumb: "/library/metadata/9/thumb", ServerName: "plex"},
 		ep("e1", "Severance", 1, 1, 100),
 		ep("e2", "Severance", 1, 2, 101),
@@ -44,7 +44,7 @@ func TestBrowseCategories(t *testing.T) {
 	ix := NewIndex(items, nil)
 	fav := map[string]bool{libserver.ItemKey("m1"): true, "show:The Office": true}
 
-	if st := ix.Status(); st.Movies != 4 || st.Shows != 2 || st.Episodes != 5 || st.Count != 9 {
+	if st := ix.Status(); st.Movies != 4 || st.Shows != 2 || st.Episodes != 5 || st.Count != 9 || st.TotalBytes != 8500 || st.TotalDurationMs != 31000 {
 		t.Errorf("status = %+v", st)
 	}
 

@@ -127,10 +127,12 @@ type Show struct {
 
 // Status counts the library.
 type Status struct {
-	Count    int `json:"count"`
-	Movies   int `json:"movies"`
-	Shows    int `json:"shows"`
-	Episodes int `json:"episodes"`
+	Count           int   `json:"count"`
+	Movies          int   `json:"movies"`
+	Shows           int   `json:"shows"`
+	Episodes        int   `json:"episodes"`
+	TotalBytes      int64 `json:"totalBytes,omitempty"`
+	TotalDurationMs int64 `json:"totalDurationMs,omitempty"`
 }
 
 // Query selects a page of a category.
@@ -170,13 +172,15 @@ type showInfo struct {
 // generation. It holds pointers into the slice, so in-place progress updates
 // (ViewOffset, ViewCount) are reflected without a rebuild.
 type Index struct {
-	items      []plex.MediaItem
-	local      func(*plex.MediaItem) bool
-	byKey      map[string]*plex.MediaItem
-	movies     []*plex.MediaItem
-	shows      []*showInfo // newest episode first
-	showByName map[string]*showInfo
-	episodes   []*plex.MediaItem // newest first
+	items           []plex.MediaItem
+	local           func(*plex.MediaItem) bool
+	byKey           map[string]*plex.MediaItem
+	movies          []*plex.MediaItem
+	shows           []*showInfo // newest episode first
+	showByName      map[string]*showInfo
+	episodes        []*plex.MediaItem // newest first
+	totalBytes      int64
+	totalDurationMs int64
 
 	genresOnce sync.Once
 	genres     []string
@@ -197,11 +201,23 @@ func NewIndex(items []plex.MediaItem, local func(*plex.MediaItem) bool) *Index {
 		switch it.Type {
 		case "movie":
 			ix.movies = append(ix.movies, it)
+			if it.Size > 0 {
+				ix.totalBytes += it.Size
+			}
+			if it.Duration > 0 {
+				ix.totalDurationMs += int64(it.Duration)
+			}
 		case "episode":
 			if it.ParentTitle == "" {
 				continue
 			}
 			ix.episodes = append(ix.episodes, it)
+			if it.Size > 0 {
+				ix.totalBytes += it.Size
+			}
+			if it.Duration > 0 {
+				ix.totalDurationMs += int64(it.Duration)
+			}
 			s, ok := ix.showByName[it.ParentTitle]
 			if !ok {
 				s = &showInfo{title: it.ParentTitle, rep: it}
@@ -234,7 +250,14 @@ func (ix *Index) Items() []plex.MediaItem { return ix.items }
 
 // Status counts the library.
 func (ix *Index) Status() Status {
-	return Status{Count: len(ix.items), Movies: len(ix.movies), Shows: len(ix.shows), Episodes: len(ix.episodes)}
+	return Status{
+		Count:           len(ix.items),
+		Movies:          len(ix.movies),
+		Shows:           len(ix.shows),
+		Episodes:        len(ix.episodes),
+		TotalBytes:      ix.totalBytes,
+		TotalDurationMs: ix.totalDurationMs,
+	}
 }
 
 // ---- conversions ----

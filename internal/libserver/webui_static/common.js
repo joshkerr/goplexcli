@@ -128,7 +128,7 @@
 
   function fmtBytes(bytes) {
     if (!bytes || bytes <= 0) return "";
-    var units = ["B", "KB", "MB", "GB", "TB"];
+    var units = ["B", "KB", "MB", "GB", "TB", "PB"];
     var idx = 0;
     var val = bytes;
     while (val >= 1024 && idx < units.length - 1) {
