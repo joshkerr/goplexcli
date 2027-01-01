@@ -447,7 +447,21 @@ func TestPrismLANAutoRedirectAndSignedHandoff(t *testing.T) {
 		t.Fatalf("LAN cookie over tunnel got %d, want 401", wAuthTunnel.Code)
 	}
 
-	// 9. Sanitizer rejects open redirects.
+	// 9. /api/v1/stream/info?t=... mints a fresh LAN handoff URL carrying the playback timestamp.
+	samplePath := filepath.Join(dir, "sample.mp4")
+	_ = os.WriteFile(samplePath, []byte("x"), 0o644)
+	res.items["abc123"] = FileInfo{Path: samplePath, Size: 1, Duration: 60000, Title: "Sample", Type: "movie"}
+	reqInfo := httptest.NewRequest(http.MethodGet, "/api/v1/stream/info?id=abc123&t=456", nil)
+	reqInfo.Header.Set("X-Plex-Token", "secret-tok")
+	reqInfo.Header.Set("Cf-Ray", "abc-DFW")
+	reqInfo.Header.Set("Cf-Connecting-Ip", "136.25.198.15")
+	wInfo := httptest.NewRecorder()
+	s.ServeHTTP(wInfo, reqInfo)
+	if wInfo.Code != http.StatusOK || !strings.Contains(wInfo.Body.String(), "lanHandoffUrl") || !strings.Contains(wInfo.Body.String(), "t%3D456") {
+		t.Fatalf("stream/info?t=456 missing timestamped lanHandoffUrl: %d %s", wInfo.Code, wInfo.Body.String())
+	}
+
+	// 10. Sanitizer rejects open redirects.
 	for _, bad := range []string{"https://evil.com/", "//evil.com/player", "/api/v1/browse", "/player\r\nX: 1"} {
 		if got := sanitizePrismLANNextPath(bad); got != "/" {
 			t.Errorf("sanitizePrismLANNextPath(%q) = %q, want /", bad, got)

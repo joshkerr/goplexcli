@@ -1744,6 +1744,27 @@
       });
     }
 
+    if (hudLanLinkEl) {
+      hudLanLinkEl.addEventListener("click", async function (ev) {
+        ev.preventDefault();
+        reportTimeline("paused");
+        var tSec = Math.max(0, Math.floor(currentMediaTime()));
+        var fallback = (pState.info && pState.info.lanOrigin)
+          ? (pState.info.lanOrigin + "/player?id=" + encodeURIComponent(pState.id) + (tSec > 0 ? "&t=" + tSec : ""))
+          : hudLanLinkEl.href;
+        try {
+          var fresh = await apiFetch("/api/v1/stream/info?id=" + encodeURIComponent(pState.id) + (tSec > 0 ? "&t=" + tSec : ""));
+          if (fresh && fresh.lanHandoffUrl) {
+            window.location.href = fresh.lanHandoffUrl;
+            return;
+          }
+        } catch (_) {}
+        if (fallback && fallback !== "#") {
+          window.location.href = fallback;
+        }
+      });
+    }
+
     if (hudPresetsEl) {
       var pBtns = hudPresetsEl.querySelectorAll("[data-buf]");
       for (var pi = 0; pi < pBtns.length; pi++) {

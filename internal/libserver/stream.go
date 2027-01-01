@@ -499,7 +499,13 @@ func (s *Server) handleStreamInfo(w http.ResponseWriter, r *http.Request) {
 	onSameLAN := viaTunnel && clientOnSameLAN(r)
 	lanHandoffURL := ""
 	if viaTunnel {
-		lanHandoffURL = buildPrismLANHandoffURL("/player?id=" + url.QueryEscape(itemID))
+		next := "/player?id=" + url.QueryEscape(itemID)
+		if tRaw := strings.TrimSpace(r.URL.Query().Get("t")); tRaw != "" {
+			if tSec, err := strconv.Atoi(tRaw); err == nil && tSec > 0 {
+				next += "&t=" + strconv.Itoa(tSec)
+			}
+		}
+		lanHandoffURL = buildPrismLANHandoffURL(next)
 	}
 	resp := StreamInfoResponse{
 		ID:             itemID,
