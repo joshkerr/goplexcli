@@ -106,7 +106,6 @@
     waitOverlayTimer: null,
     waitStartMediaTime: -1,
     wantAutoPlay: true,
-    autoMutedFallback: false,
     sessionDecodedFrames: false,
     mseReconnectTries: 0,
     netErrorRetries: 0,
@@ -1193,36 +1192,20 @@
     if (p && typeof p.then === "function") {
       p.then(function () {
         pState.wantAutoPlay = false;
+        if (unmuteBtn) unmuteBtn.classList.add("hidden");
       }).catch(function (err) {
         if (err && err.name === "AbortError") {
           return;
         }
-        if (pState.wantAutoPlay && err && err.name === "NotAllowedError" && !videoEl.muted) {
-          pState.autoMutedFallback = true;
-          videoEl.muted = true;
-          muteBtn.textContent = "🔇";
-          if (unmuteBtn) unmuteBtn.classList.remove("hidden");
-          var mp = videoEl.play();
-          if (mp && typeof mp.then === "function") {
-            mp.then(function () { pState.wantAutoPlay = false; }).catch(function () {
-              spinnerEl.classList.add("hidden");
-              playBtn.textContent = "▶ Play";
-            });
-          }
-          var restoreSound = function (ev) {
-            if (ev && ev.target && unmuteBtn && unmuteBtn.contains(ev.target)) return;
-            if (!pState.autoMutedFallback) return;
-            pState.autoMutedFallback = false;
-            videoEl.muted = false;
-            muteBtn.textContent = "🔊";
-            if (unmuteBtn) unmuteBtn.classList.add("hidden");
-          };
-          document.addEventListener("pointerdown", restoreSound, { once: true, capture: true });
-          document.addEventListener("keydown", restoreSound, { once: true, capture: true });
-          return;
-        }
+        // Never force-mute when autoplay policy requires a gesture; stay unmuted
+        // on the first frame with a centered Play button.
+        pState.wantAutoPlay = false;
         spinnerEl.classList.add("hidden");
         playBtn.textContent = "▶ Play";
+        if (err && err.name === "NotAllowedError" && unmuteBtn) {
+          unmuteBtn.classList.remove("hidden");
+        }
+        pokeActivity();
       });
     }
   }
@@ -1550,6 +1533,7 @@
       pState.wantAutoPlay = false;
       pState.sessionDecodedFrames = true;
       pState.netErrorRetries = 0;
+      if (unmuteBtn) unmuteBtn.classList.add("hidden");
       if (pState.mse && pState.mse.active) pState.mse.decodedFirstFrame = true;
       clearWaitOverlay();
       spinnerEl.classList.add("hidden");
@@ -1694,10 +1678,10 @@
     });
     if (unmuteBtn) {
       unmuteBtn.addEventListener("click", function () {
-        pState.autoMutedFallback = false;
+        unmuteBtn.classList.add("hidden");
         videoEl.muted = false;
         muteBtn.textContent = "🔊";
-        unmuteBtn.classList.add("hidden");
+        safePlay();
       });
     }
     back10Btn.addEventListener("click", function () { seekTo(currentMediaTime() - 10); });

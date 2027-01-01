@@ -1572,15 +1572,16 @@ body.player-body {
 
 .unmute-pill {
   position: absolute;
-  top: 72px;
-  right: 24px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   z-index: 36;
-  padding: 10px 18px;
+  padding: 13px 26px;
   border-radius: 999px;
   border: 1px solid var(--border-gold);
   background: rgba(13, 16, 23, 0.9);
   color: #fff;
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   cursor: pointer;
   backdrop-filter: blur(12px);
